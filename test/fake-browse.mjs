@@ -135,10 +135,13 @@ function normalizeExecuteEntry(entry, tabArg) {
 const command = argv[0] ?? "";
 
 if (command === "status") {
+  let delayMs = 0;
   const output = withState((state) => {
     logEntry({ kind: "status", args: argv });
+    delayMs = Number(state.delays?.status ?? 0);
     return state.status ?? { connected: false, nextStep: null };
   });
+  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
   process.stdout.write(JSON.stringify(output));
   process.exit(0);
 }
@@ -149,6 +152,7 @@ if (command === "tabs") {
     const id = getFlag("--id");
     const url = getFlag("--url");
     const group = getFlag("--group");
+    let delayMs = 0;
     const output = withState((state) => {
       state.tabs ??= [];
       let tab = state.tabs.find((candidate) => candidate.id === id);
@@ -159,19 +163,24 @@ if (command === "tabs") {
         state.tabs.push(tab);
       }
       logEntry({ kind: "tabs.new", args: argv });
+      delayMs = Number(state.delays?.["tabs.new"] ?? state.delays?.tabs ?? 0);
       return { tab: String(tab.tab), id: tab.id, url: tab.url };
     });
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
     process.stdout.write(JSON.stringify(output));
     process.exit(0);
   }
 
   const group = getFlag("--group");
+  let delayMs = 0;
   const output = withState((state) => {
     logEntry({ kind: "tabs", args: argv });
+    delayMs = Number(state.delays?.tabs ?? 0);
     let tabs = state.tabs ?? [];
     if (group) tabs = tabs.filter((tab) => tab.group === group);
     return { tabs };
   });
+  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
   process.stdout.write(JSON.stringify(output));
   process.exit(0);
 }
@@ -179,9 +188,11 @@ if (command === "tabs") {
 if (command === "navigate") {
   const tabArg = getFlag("--tab");
   const url = argv[1];
+  let delayMs = 0;
   const output = withState((state) => {
     const tab = findTab(state, tabArg);
     logEntry({ kind: "navigate", args: argv, tab: tabArg });
+    delayMs = Number(state.delays?.navigate ?? 0);
     if (!tab) return { error: `tab not found: ${tabArg}` };
     tab.url = url;
     return { tab: String(tab.tab), url, title: tab.title ?? "", navigated: true };
@@ -190,13 +201,14 @@ if (command === "navigate") {
     process.stderr.write(`Error: ${output.error}\n`);
     process.exit(1);
   }
+  if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
   process.stdout.write(JSON.stringify(output));
   process.exit(0);
 }
 
 if (command === "execute") {
   const tabArg = getFlag("--tab") ?? "";
-  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL)\s*\*\//.exec(stdin);
+  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL|POLYMIND_URL)\s*\*\//.exec(stdin);
   const marker = markerMatch ? markerMatch[1] : "UNKNOWN";
 
   const prepared = withState((state) => {

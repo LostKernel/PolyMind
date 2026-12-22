@@ -135,20 +135,69 @@ test("execute timeout throws BrowseError code timeout without retrying", async (
   const ctx = await setup({
     tabs: [{ tab: "42", id: "polymind-claude", url: "https://claude.ai/new" }],
     responses: {
-      POLYMIND_PROBE: [{ delayMs: 5000 }],
+      POLYMIND_PROBE: [{ delayMs: 8000 }],
     },
   });
   try {
     const started = Date.now();
     await assert.rejects(
-      ctx.client.execute("42", "/* POLYMIND_PROBE */", 50),
+      ctx.client.execute("42", "/* POLYMIND_PROBE */", 1000),
       (err: unknown) => err instanceof BrowseError && err.code === "timeout",
     );
-    assert.ok(Date.now() - started < 4000);
-    const calls = await readCalls(ctx.dir);
+    assert.ok(Date.now() - started < 5000);
+    let calls = await readCalls(ctx.dir);
+    for (let i = 0; i < 20 && calls.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      calls = await readCalls(ctx.dir);
+    }
     assert.equal(calls.length, 1);
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test("status, tabs, openTab, and navigate honor explicit timeouts", async () => {
+  const cases: Array<{
+    name: string;
+    state: Record<string, unknown>;
+    run: (client: BrowseClient) => Promise<unknown>;
+  }> = [
+    {
+      name: "status",
+      state: { delays: { status: 8000 }, status: { connected: true, nextStep: null } },
+      run: (client) => client.status(200),
+    },
+    {
+      name: "tabs",
+      state: { delays: { tabs: 8000 } },
+      run: (client) => client.tabs(200),
+    },
+    {
+      name: "openTab",
+      state: { delays: { "tabs.new": 8000 } },
+      run: (client) => client.openTab({ id: "polymind-x", url: "https://example.test/" }, 200),
+    },
+    {
+      name: "navigate",
+      state: {
+        delays: { navigate: 8000 },
+        tabs: [{ tab: "55", id: "polymind-claude", url: "https://claude.ai/chat/old" }],
+      },
+      run: (client) => client.navigate("55", "https://claude.ai/new", 200),
+    },
+  ];
+  for (const tc of cases) {
+    const ctx = await setup(tc.state);
+    try {
+      const started = Date.now();
+      await assert.rejects(
+        tc.run(ctx.client),
+        (err: unknown) => err instanceof BrowseError && err.code === "timeout",
+      );
+      assert.ok(Date.now() - started < 4000, `${tc.name} should stop near its timeout`);
+    } finally {
+      await ctx.cleanup();
+    }
   }
 });
 

@@ -155,6 +155,42 @@ test("acquireFileLock reclaims a stale lock even when its PID is alive", async (
   }
 });
 
+test("concurrent reclaimers of a stale lock never hold it at the same time", async () => {
+  const dir = await tempDir();
+  const lockDir = path.join(dir, "locks");
+  try {
+    await fs.mkdir(lockDir, { recursive: true });
+    const lockPath = path.join(lockDir, "claude.lock");
+    await fs.writeFile(
+      lockPath,
+      JSON.stringify({ pid: 424242, token: "dead-token", created_at: new Date().toISOString() }),
+    );
+    let active = 0;
+    let maxActive = 0;
+    let acquired = 0;
+    const acquirers = Array.from({ length: 6 }, async () => {
+      const release = await acquireFileLock(lockDir, "claude", {
+        timeoutMs: 5000,
+        pollMs: 1,
+        isPidAlive: (pid) => pid === process.pid,
+      });
+      acquired++;
+      active++;
+      maxActive = Math.max(maxActive, active);
+      await sleep(15);
+      active--;
+      await release();
+    });
+    await Promise.all(acquirers);
+    assert.equal(acquired, 6);
+    assert.equal(maxActive, 1);
+    const files = await fs.readdir(lockDir);
+    assert.deepEqual(files, []);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("releasing with a mismatched token leaves the lock file in place", async () => {
   const dir = await tempDir();
   const lockDir = path.join(dir, "locks");

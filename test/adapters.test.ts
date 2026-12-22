@@ -4,6 +4,7 @@ import {
   buildPollScript,
   buildProbeScript,
   buildSendScript,
+  buildUrlScript,
   type PollSnapshot,
   type ProbeResult,
   type SendResult,
@@ -84,6 +85,11 @@ test("each builder emits its marker and a valid config literal", () => {
     assert.ok(poll.includes("/* POLYMIND_POLL */"));
     assert.match(poll, /page\.evaluate\(/);
     assert.equal(extractConfig(poll).id, id);
+
+    const url = buildUrlScript(id);
+    assert.ok(url.includes("/* POLYMIND_URL */"));
+    assert.match(url, /page\.evaluate\(/);
+    assert.equal(extractConfig(url).id, id);
   }
 });
 
@@ -139,12 +145,13 @@ test("send script submits at most once and reports a disabled send button", asyn
 
 test("poll scripts are read-only and contain no input side effects", () => {
   for (const id of CHATBOT_IDS) {
-    const poll = buildPollScript(id);
-    assert.equal(poll.includes(".fill("), false);
-    assert.equal(poll.includes(".click("), false);
-    assert.equal(poll.includes(".press("), false);
-    assert.equal(poll.includes(".type("), false);
-    assert.equal(poll.includes("page.locator"), false);
+    for (const script of [buildPollScript(id), buildUrlScript(id)]) {
+      assert.equal(script.includes(".fill("), false);
+      assert.equal(script.includes(".click("), false);
+      assert.equal(script.includes(".press("), false);
+      assert.equal(script.includes(".type("), false);
+      assert.equal(script.includes("page.locator"), false);
+    }
   }
 });
 

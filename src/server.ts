@@ -4,6 +4,7 @@ import {
   buildPollScript,
   buildProbeScript,
   buildSendScript,
+  buildUrlScript,
   SITE_CONFIGS,
   type PollSnapshot,
   type ProbeResult,
@@ -18,7 +19,11 @@ import { readState, resolveStateDir, writeState, type ChatbotState } from "./sta
 export interface ServerDeps {
   browse?: BrowseClient;
   stateDir?: string;
-  resolveProject?: (opts: { projectArg?: string; sessionID?: string }) => Promise<ProjectIdentity>;
+  resolveProject?: (opts: {
+    projectArg?: string;
+    sessionID?: string;
+    deadline?: number;
+  }) => Promise<ProjectIdentity>;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   pollIntervalMs?: number;
@@ -30,7 +35,11 @@ export interface ServerDeps {
 interface Runtime {
   browse: BrowseClient;
   stateDir: string;
-  resolveProject: (opts: { projectArg?: string; sessionID?: string }) => Promise<ProjectIdentity>;
+  resolveProject: (opts: {
+    projectArg?: string;
+    sessionID?: string;
+    deadline?: number;
+  }) => Promise<ProjectIdentity>;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   pollIntervalMs: number;
@@ -47,6 +56,12 @@ const LIST_PROBE_TIMEOUT_MS = 10000;
 const PROBE_TIMEOUT_MS = 15000;
 const SEND_TIMEOUT_MS = 30000;
 const POLL_TIMEOUT_MS = 20000;
+const URL_CAPTURE_WAIT_MS = 5000;
+const URL_CAPTURE_INTERVAL_MS = 200;
+const URL_CHECK_TIMEOUT_MS = 5000;
+const URL_FAILURE_CHECK_TIMEOUT_MS = 3000;
+const NAVIGATE_TIMEOUT_MS = 45000;
+const TABS_TIMEOUT_MS = 45000;
 const HANDOFF_RESERVE_MS = 5000;
 const TRUNCATION_MARKER = "\n\n[truncated]";
 const SHORT_REPLY_MAX_CHARS = 800;
@@ -155,6 +170,7 @@ interface PanelResult {
 interface BrowserStatusInfo {
   connected: boolean;
   nextStep: string | null;
+  timedOut?: boolean;
 }
 
 function errorMessage(err: unknown): string {
@@ -183,12 +199,22 @@ function failureHint(err: unknown, fallback?: string): string {
   return fallback ?? HINT_CHECK_TAB;
 }
 
-function parseEnvPollInterval(): number | undefined {
-  const raw = process.env.POLYMIND_POLL_MS?.trim();
+function parseEnvNonNegativeInt(name: string): number | undefined {
+  const raw = process.env[name]?.trim();
   if (!raw) return undefined;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed) || parsed < 0) return undefined;
   return Math.floor(parsed);
+}
+
+function parseEnvPollInterval(): number | undefined {
+  return parseEnvNonNegativeInt("POLYMIND_POLL_MS");
+}
+
+function clampTimeout(deadline: number, now: number, capMs: number): number | null {
+  const remaining = deadline - now;
+  if (remaining <= 0) return null;
+  return Math.max(1, Math.min(Math.floor(capMs), Math.floor(remaining)));
 }
 
 function timeoutBudgetMs(timeoutSeconds: number, capMs?: number): number {
@@ -256,13 +282,17 @@ function sessionIDFromContext(ctx: ServerContext): string | undefined {
   return typeof value === "string" && value.trim() ? value.trim() : undefined;
 }
 
-async function checkBrowser(browse: BrowseClient): Promise<BrowserStatusInfo> {
+async function checkBrowser(browse: BrowseClient, timeoutMs?: number): Promise<BrowserStatusInfo> {
   try {
-    const status = await browse.status();
+    const status = await browse.status(timeoutMs);
     return { connected: status.connected, nextStep: status.nextStep };
   } catch (err) {
     const hint = failureHint(err, "Run `browse status` to diagnose the browser connection.");
-    return { connected: false, nextStep: `browse status failed: ${errorMessage(err)}. ${hint}` };
+    return {
+      connected: false,
+      nextStep: `browse status failed: ${errorMessage(err)}. ${hint}`,
+      timedOut: isTimeoutFailure(err),
+    };
   }
 }
 
@@ -279,8 +309,8 @@ function makeRuntime(deps: ServerDeps): Runtime {
     sleep: deps.sleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     pollIntervalMs,
     handoffTimeoutCapSeconds: deps.handoffTimeoutCapSeconds,
-    askTimeoutMs: deps.askTimeoutMs,
-    openTimeoutMs: deps.openTimeoutMs,
+    askTimeoutMs: deps.askTimeoutMs ?? parseEnvNonNegativeInt("POLYMIND_ASK_TIMEOUT_MS"),
+    openTimeoutMs: deps.openTimeoutMs ?? parseEnvNonNegativeInt("POLYMIND_OPEN_TIMEOUT_MS"),
   };
 }
 
@@ -288,9 +318,10 @@ async function resolveProjectSafe(
   rt: Runtime,
   projectArg: string | undefined,
   sessionID: string | undefined,
+  deadline?: number,
 ): Promise<ProjectIdentity> {
   try {
-    return await rt.resolveProject({ projectArg, sessionID });
+    return await rt.resolveProject({ projectArg, sessionID, deadline });
   } catch {
     const explicit = projectArg?.trim();
     if (explicit) return { key: `explicit:${explicit}`, label: explicit, source: "argument" };
@@ -343,6 +374,54 @@ async function probeTab(
   }
   const timeout = Math.max(1, Math.min(PROBE_TIMEOUT_MS, remaining));
   return rt.browse.execute<ProbeResult>(tab, buildProbeScript(chatbot), timeout);
+}
+
+interface UrlCheckResult {
+  conversationUrl: string | null;
+  seenUrl: string | null;
+  error?: unknown;
+}
+
+async function readUrlOnce(
+  rt: Runtime,
+  chatbot: ChatbotId,
+  tab: string,
+  timeoutMs: number,
+): Promise<UrlCheckResult> {
+  try {
+    const snap = await rt.browse.execute<{ url?: string }>(
+      tab,
+      buildUrlScript(chatbot),
+      Math.max(1, Math.floor(timeoutMs)),
+    );
+    const url = snap && typeof snap.url === "string" && snap.url.trim() ? snap.url.trim() : null;
+    return {
+      conversationUrl: url && isConversationUrl(chatbot, url) ? url : null,
+      seenUrl: url,
+    };
+  } catch (err) {
+    return { conversationUrl: null, seenUrl: null, error: err };
+  }
+}
+
+async function captureThreadUrl(
+  rt: Runtime,
+  chatbot: ChatbotId,
+  tab: string,
+  deadline: number,
+  waitMs: number,
+): Promise<UrlCheckResult> {
+  const waitUntil = Math.min(deadline, rt.now() + Math.max(0, waitMs));
+  let last: UrlCheckResult = { conversationUrl: null, seenUrl: null };
+  for (;;) {
+    const left = Math.min(deadline - rt.now(), waitUntil - rt.now());
+    if (left <= 0) return last;
+    last = await readUrlOnce(rt, chatbot, tab, Math.min(URL_CHECK_TIMEOUT_MS, left));
+    if (last.conversationUrl) return last;
+    const pause = Math.min(deadline - rt.now(), waitUntil - rt.now());
+    if (pause <= 0) return last;
+    await rt.sleep(Math.max(0, Math.min(URL_CAPTURE_INTERVAL_MS, pause)));
+  }
 }
 
 async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
@@ -594,7 +673,22 @@ async function askOne(rt: Runtime, params: AskOneParams): Promise<AskResult> {
 
   try {
     if (!skipStatusCheck) {
-      const status = await checkBrowser(rt.browse);
+      const statusTimeout = clampTimeout(deadline, rt.now(), PROBE_TIMEOUT_MS);
+      if (statusTimeout === null) {
+        return make({
+          status: "timeout",
+          message: `Timed out before checking browser connectivity for ${CHATBOTS[chatbot].name}.`,
+          hint: "Retry with a longer timeout_seconds.",
+        });
+      }
+      const status = await checkBrowser(rt.browse, statusTimeout);
+      if (status.timedOut) {
+        return make({
+          status: "timeout",
+          message: `Timed out checking browser connectivity for ${CHATBOTS[chatbot].name}.`,
+          hint: status.nextStep ?? "Retry with a longer timeout_seconds.",
+        });
+      }
       if (!status.connected) {
         return make({
           status: "browser_disconnected",
@@ -605,7 +699,14 @@ async function askOne(rt: Runtime, params: AskOneParams): Promise<AskResult> {
     }
 
     const remaining = deadline - rt.now();
-    return await withChatbotLock(rt.stateDir, chatbot, Math.max(0, remaining), () =>
+    if (remaining <= 0) {
+      return make({
+        status: "timeout",
+        message: `Timed out before starting the request to ${CHATBOTS[chatbot].name}.`,
+        hint: "Retry with a longer timeout_seconds.",
+      });
+    }
+    return await withChatbotLock(rt.stateDir, chatbot, remaining, () =>
       askLocked(rt, params, make),
     );
   } catch (err) {
@@ -635,8 +736,19 @@ async function askLocked(
 
   let tab: string;
   let tabExisted: boolean;
+  const tabTimeout = clampTimeout(deadline, rt.now(), TABS_TIMEOUT_MS);
+  if (tabTimeout === null) {
+    return make({
+      status: "timeout",
+      message: `Timed out before opening the ${name} tab.`,
+      hint: "Retry with a longer timeout_seconds.",
+    });
+  }
   try {
-    const ensured = await rt.browse.ensureTab({ tabId: spec.tabId, homeUrl: spec.homeUrl });
+    const ensured = await rt.browse.ensureTab(
+      { tabId: spec.tabId, homeUrl: spec.homeUrl },
+      tabTimeout,
+    );
     tab = ensured.tab;
     tabExisted = !ensured.created;
   } catch (err) {
@@ -785,6 +897,38 @@ async function askLocked(
   let conversationUrl: string | null = isConversationUrl(chatbot, preUrl) ? preUrl : null;
   let persistedThreadUrl: string | null = null;
 
+  const adoptThreadUrl = (url: string): void => {
+    lastUrl = url;
+    conversationUrl = url;
+    persistedThreadUrl = url;
+  };
+
+  const persistStateWithThread = async (url: string): Promise<string | null> => {
+    try {
+      await writeState(rt.stateDir, chatbot, stateWithThread(rt, project, url));
+      return null;
+    } catch (err) {
+      return errorMessage(err);
+    }
+  };
+
+  const bestEffortUrlCheck = async (): Promise<void> => {
+    const remaining = deadline - rt.now();
+    if (remaining <= 0) return;
+    const checked = await readUrlOnce(
+      rt,
+      chatbot,
+      tab,
+      Math.min(URL_FAILURE_CHECK_TIMEOUT_MS, remaining),
+    );
+    if (checked.conversationUrl) {
+      adoptThreadUrl(checked.conversationUrl);
+      await persistStateWithThread(checked.conversationUrl);
+    } else if (checked.seenUrl) {
+      lastUrl = checked.seenUrl;
+    }
+  };
+
   const prevState = await readState(rt.stateDir, chatbot);
   const decision = decideChat(chatbot, newChat, project, prevState, tabExisted, preUrl);
   const decisionFields: Partial<AskResult> = {
@@ -830,8 +974,20 @@ async function askLocked(
   }
 
   if (decision.startNew && tabExisted) {
+    const navTimeout = clampTimeout(deadline, rt.now(), NAVIGATE_TIMEOUT_MS);
+    if (navTimeout === null) {
+      return make({
+        ...decisionFields,
+        status: "timeout",
+        tab,
+        url: lastUrl,
+        continued: false,
+        message: `Timed out before opening a fresh ${name} chat.`,
+        hint: "Retry with a longer timeout_seconds.",
+      });
+    }
     try {
-      await rt.browse.navigate(tab, spec.homeUrl);
+      await rt.browse.navigate(tab, spec.homeUrl, navTimeout);
       lastUrl = spec.homeUrl;
       conversationUrl = null;
     } catch (err) {
@@ -843,7 +999,18 @@ async function askLocked(
     }
   }
 
-  const sendTimeout = Math.max(1, Math.min(SEND_TIMEOUT_MS, deadline - rt.now()));
+  const sendTimeout = clampTimeout(deadline, rt.now(), SEND_TIMEOUT_MS);
+  if (sendTimeout === null) {
+    return make({
+      ...decisionFields,
+      status: "timeout",
+      tab,
+      url: lastUrl,
+      continued: false,
+      message: `Timed out before sending the prompt to ${name}.`,
+      hint: "Retry with a longer timeout_seconds.",
+    });
+  }
   let sendResult: SendResult;
   try {
     sendResult = await rt.browse.execute<SendResult>(
@@ -852,9 +1019,10 @@ async function askLocked(
       sendTimeout,
     );
   } catch (err) {
+    await bestEffortUrlCheck();
     return failure(err, "send", {
       ...decisionFields,
-      url: lastUrl,
+      url: resultUrl(),
       continued: false,
     });
   }
@@ -883,21 +1051,29 @@ async function askLocked(
     typeof sendResult.baseline_text === "string" ? sendResult.baseline_text.trim() : "";
   const sendUrl = typeof sendResult.url === "string" ? sendResult.url : "";
   if (sendUrl) lastUrl = sendUrl;
+  const saveFailure = (saveErr: string): AskResult =>
+    make({
+      ...decisionFields,
+      status: "error",
+      tab,
+      url: resultUrl(),
+      continued: continued(),
+      message: `Prompt sent, but saving the conversation URL failed: ${saveErr}`,
+      hint: "The prompt may have been sent. Check the tab and the PolyMind state directory permissions.",
+    });
   if (lastUrl && isConversationUrl(chatbot, lastUrl)) {
-    conversationUrl = lastUrl;
-    persistedThreadUrl = lastUrl;
-    try {
-      await writeState(rt.stateDir, chatbot, stateWithThread(rt, project, lastUrl));
-    } catch (err) {
-      return make({
-        ...decisionFields,
-        status: "error",
-        tab,
-        url: resultUrl(),
-        continued: continued(),
-        message: `Prompt sent, but saving the conversation URL failed: ${errorMessage(err)}`,
-        hint: "The prompt may have been sent. Check the tab and the PolyMind state directory permissions.",
-      });
+    adoptThreadUrl(lastUrl);
+    const saveErr = await persistStateWithThread(lastUrl);
+    if (saveErr) return saveFailure(saveErr);
+  } else {
+    // The send call can return before a SPA updates location.href; capture the
+    // conversation URL with short read-only checks before polling for the reply.
+    const captured = await captureThreadUrl(rt, chatbot, tab, deadline, URL_CAPTURE_WAIT_MS);
+    if (captured.seenUrl) lastUrl = captured.seenUrl;
+    if (captured.conversationUrl) {
+      adoptThreadUrl(captured.conversationUrl);
+      const saveErr = await persistStateWithThread(captured.conversationUrl);
+      if (saveErr) return saveFailure(saveErr);
     }
   }
 
@@ -962,6 +1138,7 @@ async function askLocked(
     try {
       snap = await rt.browse.execute<PollSnapshot>(tab, buildPollScript(chatbot), pollTimeout);
     } catch (err) {
+      if (!persistedThreadUrl) await bestEffortUrlCheck();
       return failure(err, "poll", {
         ...decisionFields,
         url: resultUrl(),
@@ -969,6 +1146,7 @@ async function askLocked(
       });
     }
     if (!snap || typeof snap !== "object") {
+      if (!persistedThreadUrl) await bestEffortUrlCheck();
       return make({
         ...decisionFields,
         status: "error",
@@ -984,22 +1162,24 @@ async function askLocked(
     if (snapUrl) {
       lastUrl = snapUrl;
       if (isConversationUrl(chatbot, snapUrl)) {
-        conversationUrl = snapUrl;
-        if (!persistedThreadUrl || !sameThread(chatbot, snapUrl, persistedThreadUrl)) {
-          persistedThreadUrl = snapUrl;
-          try {
-            await writeState(rt.stateDir, chatbot, stateWithThread(rt, project, snapUrl));
-          } catch (err) {
+        const alreadyPersisted =
+          persistedThreadUrl !== null && sameThread(chatbot, snapUrl, persistedThreadUrl);
+        if (!alreadyPersisted) {
+          adoptThreadUrl(snapUrl);
+          const saveErr = await persistStateWithThread(snapUrl);
+          if (saveErr) {
             return make({
               ...decisionFields,
               status: "error",
               tab,
               url: resultUrl(),
               continued: continued(),
-              message: `Reply received, but saving the conversation URL failed: ${errorMessage(err)}`,
+              message: `Reply received, but saving the conversation URL failed: ${saveErr}`,
               hint: "Check permissions on the PolyMind state directory.",
             });
           }
+        } else {
+          conversationUrl = snapUrl;
         }
       }
     }
@@ -1100,7 +1280,22 @@ async function openChatbot(
     ...extra,
   });
 
-  const status = await checkBrowser(rt.browse);
+  const statusTimeout = clampTimeout(deadline, rt.now(), PROBE_TIMEOUT_MS);
+  if (statusTimeout === null) {
+    return make({
+      status: "timeout",
+      message: `Timed out before checking browser connectivity for ${name}.`,
+      hint: "Retry open_chatbot with a longer timeout_seconds.",
+    });
+  }
+  const status = await checkBrowser(rt.browse, statusTimeout);
+  if (status.timedOut) {
+    return make({
+      status: "timeout",
+      message: `Timed out checking browser connectivity for ${name}.`,
+      hint: status.nextStep ?? "Retry open_chatbot with a longer timeout_seconds.",
+    });
+  }
   if (!status.connected) {
     return make({
       status: "browser_disconnected",
@@ -1110,8 +1305,19 @@ async function openChatbot(
   }
 
   let tab: string;
+  const tabTimeout = clampTimeout(deadline, rt.now(), TABS_TIMEOUT_MS);
+  if (tabTimeout === null) {
+    return make({
+      status: "timeout",
+      message: `Timed out before opening the ${name} tab.`,
+      hint: "Retry open_chatbot with a longer timeout_seconds.",
+    });
+  }
   try {
-    const ensured = await rt.browse.ensureTab({ tabId: spec.tabId, homeUrl: spec.homeUrl });
+    const ensured = await rt.browse.ensureTab(
+      { tabId: spec.tabId, homeUrl: spec.homeUrl },
+      tabTimeout,
+    );
     tab = ensured.tab;
   } catch (err) {
     if (isDisconnectFailure(err)) {
@@ -1293,9 +1499,31 @@ async function runPanel(
   const deadline =
     startedAt +
     timeoutBudgetMs(args.timeout_seconds ?? DEFAULT_ASK_TIMEOUT_SECONDS, rt.askTimeoutMs);
-  const project = await resolveProjectSafe(rt, args.project, sessionID);
-  const status = await checkBrowser(rt.browse);
+  const project = await resolveProjectSafe(rt, args.project, sessionID, deadline);
+  const statusTimeout = clampTimeout(deadline, rt.now(), PROBE_TIMEOUT_MS);
+  const status =
+    statusTimeout === null
+      ? {
+          connected: false,
+          timedOut: true,
+          nextStep: "Timed out before checking the browser connection.",
+        }
+      : await checkBrowser(rt.browse, statusTimeout);
 
+  if (status.timedOut) {
+    const hint = status.nextStep ?? "Retry with a longer timeout_seconds.";
+    const results = args.chatbots.map((chatbot): AskResult => ({
+      chatbot,
+      status: "timeout",
+      url: null,
+      tab: null,
+      elapsed_ms: Math.max(0, Math.round(rt.now() - startedAt)),
+      project_key: project.key,
+      message: "Timed out before checking browser connectivity.",
+      hint,
+    }));
+    return { payload: { overall: "failed", results }, isError: true };
+  }
   if (!status.connected) {
     const hint = status.nextStep ?? HINT_DISCONNECTED_FALLBACK;
     const results = args.chatbots.map((chatbot): AskResult => ({
@@ -1402,7 +1630,7 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
         startedAt +
         timeoutBudgetMs(args.timeout_seconds ?? DEFAULT_ASK_TIMEOUT_SECONDS, rt.askTimeoutMs);
       const sessionID = sessionIDFromContext(ctx);
-      const project = await resolveProjectSafe(rt, args.project, sessionID);
+      const project = await resolveProjectSafe(rt, args.project, sessionID, deadline);
       const result = await askOne(rt, {
         chatbot: args.chatbot,
         prompt: args.prompt,

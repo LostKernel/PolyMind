@@ -120,6 +120,11 @@ function requireSuccess(res: RunResult, context: string): void {
   if (res.code !== 0) throw commandFailure(res, context);
 }
 
+function clampTimeout(timeoutMs: number | undefined, fallback: number): number {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs)) return fallback;
+  return Math.max(1, Math.floor(timeoutMs));
+}
+
 function mapTab(raw: Record<string, unknown>, fallback?: { id?: string; url?: string }): BrowseTab {
   const rawTab = raw.tab;
   if (typeof rawTab !== "string" && typeof rawTab !== "number") {
@@ -193,8 +198,10 @@ export class BrowseClient {
     return res;
   }
 
-  async status(): Promise<BrowseStatus> {
-    const res = await this.invoke(["status", "--json"], { timeoutMs: 15000 });
+  async status(timeoutMs?: number): Promise<BrowseStatus> {
+    const res = await this.invoke(["status", "--json"], {
+      timeoutMs: clampTimeout(timeoutMs, 15000),
+    });
     requireSuccess(res, "status");
     const parsed = extractFirstJson(res.stdout);
     if (!parsed.found || !isRecord(parsed.value)) {
@@ -226,8 +233,8 @@ export class BrowseClient {
     return { connected, nextStep, raw: record };
   }
 
-  async tabs(): Promise<BrowseTab[]> {
-    const res = await this.invoke(["tabs"], { timeoutMs: 30000 });
+  async tabs(timeoutMs?: number): Promise<BrowseTab[]> {
+    const res = await this.invoke(["tabs"], { timeoutMs: clampTimeout(timeoutMs, 30000) });
     requireSuccess(res, "tabs");
     const parsed = extractFirstJson(res.stdout);
     if (!parsed.found) {
@@ -245,10 +252,10 @@ export class BrowseClient {
     return rawTabs.filter(isRecord).map((entry) => mapTab(entry));
   }
 
-  async openTab(o: { id: string; url: string }): Promise<BrowseTab> {
+  async openTab(o: { id: string; url: string }, timeoutMs?: number): Promise<BrowseTab> {
     const res = await this.invoke(
       ["tabs", "--action", "new", "--id", o.id, "--url", o.url, "--keepOpen", "--group", "polymind"],
-      { timeoutMs: 45000 },
+      { timeoutMs: clampTimeout(timeoutMs, 45000) },
     );
     requireSuccess(res, "tabs new");
     const parsed = extractFirstJson(res.stdout);
@@ -271,10 +278,10 @@ export class BrowseClient {
     throw new BrowseError("invalid_output", "browse tabs new response did not contain a tab");
   }
 
-  async navigate(tab: string, url: string): Promise<unknown> {
+  async navigate(tab: string, url: string, timeoutMs?: number): Promise<unknown> {
     const res = await this.invoke(
       ["navigate", url, "--tab", tab, "--waitUntil", "settle"],
-      { timeoutMs: 45000 },
+      { timeoutMs: clampTimeout(timeoutMs, 45000) },
     );
     requireSuccess(res, "navigate");
     const parsed = extractFirstJson(res.stdout);
@@ -312,10 +319,21 @@ export class BrowseClient {
     return { outcome: parsed.value.outcome };
   }
 
-  async ensureTab(o: { tabId: string; homeUrl: string }): Promise<{ tab: string; created: boolean }> {
-    const existing = (await this.tabs()).find((tab) => tab.id === o.tabId);
+  async ensureTab(
+    o: { tabId: string; homeUrl: string },
+    timeoutMs?: number,
+  ): Promise<{ tab: string; created: boolean }> {
+    const hasDeadline = timeoutMs !== undefined && Number.isFinite(timeoutMs);
+    const deadline = hasDeadline ? Date.now() + Math.max(0, Math.floor(timeoutMs)) : undefined;
+    const remaining = (fallback: number): number => {
+      if (deadline === undefined) return fallback;
+      const left = deadline - Date.now();
+      if (left <= 0) throw new BrowseError("timeout", "Timed out before opening the tab");
+      return Math.min(fallback, left);
+    };
+    const existing = (await this.tabs(remaining(30000))).find((tab) => tab.id === o.tabId);
     if (existing) return { tab: existing.tab, created: false };
-    const opened = await this.openTab({ id: o.tabId, url: o.homeUrl });
+    const opened = await this.openTab({ id: o.tabId, url: o.homeUrl }, remaining(45000));
     return { tab: opened.tab, created: true };
   }
 }

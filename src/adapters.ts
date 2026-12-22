@@ -317,6 +317,14 @@ ${DOM_HELPERS}
 `;
 }
 
+export function buildUrlScript(chatbot: ChatbotId): string {
+  const config = SITE_CONFIGS[chatbot];
+  return `/* POLYMIND_URL */
+const CONFIG = ${jsonLiteral(config)};
+return await page.evaluate(() => ({ url: location.href, title: document.title }));
+`;
+}
+
 export function buildSendScript(chatbot: ChatbotId, prompt: string): string {
   const config = { ...SITE_CONFIGS[chatbot], prompt };
   return `/* POLYMIND_SEND */

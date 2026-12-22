@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import path from "node:path";
 import type { ChatbotId } from "./chatbots.js";
 import { lockFilePath } from "./state.js";
@@ -145,14 +146,88 @@ async function readExistingLock(
   }
 }
 
-async function tryReclaim(lockPath: string, expectedRaw: string): Promise<boolean> {
+async function removeStaleGuard(
+  guardPath: string,
+  nowMs: number,
+  staleMs: number,
+): Promise<void> {
+  let raw: string;
   try {
+    raw = await fs.readFile(guardPath, "utf8");
+  } catch {
+    return;
+  }
+  const record = parseLockRecord(raw);
+  let stale = true;
+  if (record) {
+    const createdAt = Date.parse(record.created_at);
+    const expired = !Number.isFinite(createdAt) || nowMs - createdAt > staleMs;
+    stale = expired || !defaultIsPidAlive(record.pid);
+  } else {
+    try {
+      const stat = await fs.stat(guardPath);
+      stale = nowMs - stat.mtimeMs > staleMs;
+    } catch {
+      return;
+    }
+  }
+  if (!stale) return;
+  try {
+    const again = await fs.readFile(guardPath, "utf8");
+    if (again !== raw) return;
+    await fs.unlink(guardPath);
+  } catch {
+    // Another reclaimer already removed the stale guard.
+  }
+}
+
+async function tryReclaim(
+  lockPath: string,
+  expectedRaw: string,
+  staleMs: number,
+  nowMs: number,
+): Promise<boolean> {
+  const guardPath = `${lockPath}.reclaim`;
+  const guardToken = crypto.randomUUID();
+  let handle: FileHandle;
+  try {
+    handle = await fs.open(guardPath, "wx", 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+    await removeStaleGuard(guardPath, nowMs, staleMs);
+    return false;
+  }
+  try {
+    await handle.writeFile(
+      JSON.stringify({
+        pid: process.pid,
+        token: guardToken,
+        created_at: new Date(nowMs).toISOString(),
+      }),
+      "utf8",
+    );
+  } catch {
+    await handle.close().catch(() => {});
+    await fs.unlink(guardPath).catch(() => {});
+    return false;
+  }
+  await handle.close().catch(() => {});
+  try {
+    // Re-check under the guard so a fresh lock created by another process is never removed.
     const raw = await fs.readFile(lockPath, "utf8");
     if (raw !== expectedRaw) return false;
     await fs.unlink(lockPath);
     return true;
   } catch {
     return false;
+  } finally {
+    try {
+      const raw = await fs.readFile(guardPath, "utf8");
+      const record = parseLockRecord(raw);
+      if (record && record.token === guardToken) await fs.unlink(guardPath);
+    } catch {
+      // Guard already gone or unreadable; never clobber another owner's guard.
+    }
   }
 }
 
@@ -213,7 +288,7 @@ export async function acquireFileLock(
     }
 
     const existing = await readExistingLock(lockPath, now(), staleMs, isPidAlive);
-    if (existing?.stale && (await tryReclaim(lockPath, existing.raw))) {
+    if (existing?.stale && (await tryReclaim(lockPath, existing.raw, staleMs, now()))) {
       continue;
     }
 

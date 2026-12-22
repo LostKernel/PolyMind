@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import type { ChatbotState } from "../src/state.js";
 import { startHarness, textOf, type TestHarness } from "./helpers.js";
 
@@ -603,6 +605,302 @@ test("a non-timeout poll failure returns error with the new URL saved", async ()
   }
 });
 
+test("a lagging send URL is captured and saved before a failing reply poll", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send({ url: CLAUDE_HOME })],
+        POLYMIND_URL: [
+          { json: { url: CLAUDE_HOME, title: "Claude" } },
+          { json: { url: CLAUDE_THREAD, title: "Claude" } },
+        ],
+        POLYMIND_POLL: [{ exitCode: 1, stderr: "Error: poll failed\n" }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Late URL" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.match(data.message ?? "", /poll|reply/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_URL").length, 2);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a send error still captures and saves the conversation URL when the page advanced", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [{ exitCode: 1, stderr: "Error: execute timed out\n" }],
+        POLYMIND_URL: [{ json: { url: CLAUDE_THREAD, title: "Claude" } }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Send throws" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.equal(data.url, CLAUDE_THREAD);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_URL").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("the overall deadline clamps navigation and never attempts a send after it expires", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_ASK_TIMEOUT_MS: "1200" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      delays: { navigate: 4000 },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const started = Date.now();
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      {
+        chatbot: "claude",
+        prompt: "Too slow",
+        new_chat: true,
+        project: "deadline-test",
+        timeout_seconds: 15,
+      },
+      { sessionID: "ses_1" },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "requested");
+    assert.ok(elapsed < 3500, `call should stop near the deadline, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+    assert.equal((await h.readState("claude"))?.thread_url, null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("the overall deadline clamps tab setup before probing or sending", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_ASK_TIMEOUT_MS: "1000" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      delays: { tabs: 4000 },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const started = Date.now();
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Tab too slow", project: "deadline-test", timeout_seconds: 15 },
+      { sessionID: "ses_1" },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.ok(elapsed < 3500, `call should stop near the deadline, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("concurrent asks for the same chatbot serialize and never interleave", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_HOME)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_HOME }), probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [
+          { delayMs: 250, json: send({ url: CLAUDE_THREAD }) },
+          send({ url: "https://claude.ai/chat/c2", url_before: CLAUDE_THREAD }),
+        ],
+        POLYMIND_POLL: [
+          snapshot({ url: CLAUDE_THREAD }),
+          snapshot({ url: CLAUDE_THREAD }),
+          snapshot({ url: "https://claude.ai/chat/c2" }),
+          snapshot({ url: "https://claude.ai/chat/c2" }),
+        ],
+      },
+    },
+  });
+  try {
+    const call = (prompt: string) =>
+      h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: "claude", prompt, new_chat: true, project: "serial-test", timeout_seconds: 60 },
+        { sessionID: "ses_1" },
+      );
+    const [first, second] = await Promise.all([call("first"), call("second")]);
+    assert.equal(first.data.status, "ok");
+    assert.equal(second.data.status, "ok");
+    const calls = await h.readBrowseCalls();
+    const markers = calls
+      .filter((call) => call.kind === "execute")
+      .map((call) => String(call.marker));
+    assert.deepEqual(markers, [
+      "POLYMIND_PROBE",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+      "POLYMIND_PROBE",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns busy when another process holds the chatbot lock until the deadline", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_ASK_TIMEOUT_MS: "1500" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    await fs.mkdir(path.join(h.stateDir, "locks"), { recursive: true });
+    await fs.writeFile(
+      path.join(h.stateDir, "locks", "claude.lock"),
+      JSON.stringify({
+        pid: process.pid,
+        token: "other-process",
+        created_at: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    const started = Date.now();
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Wait", project: "busy-test", timeout_seconds: 15 },
+      { sessionID: "ses_1" },
+    );
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "busy");
+    assert.ok(elapsed < 4500, `lock wait should be bounded by the deadline, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("automatic mode starts a new chat when the state file is corrupt", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [send({ url: "https://claude.ai/chat/cnew" })],
+        POLYMIND_POLL: finalPolls("Fresh after corrupt.", { url: "https://claude.ai/chat/cnew" }),
+      },
+    },
+  });
+  try {
+    await fs.mkdir(path.join(h.stateDir, "state"), { recursive: true });
+    await fs.writeFile(path.join(h.stateDir, "state", "claude.json"), "{not valid json", "utf8");
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "After corrupt", project: "corrupt-test", timeout_seconds: 60 },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "no_existing_thread");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, "https://claude.ai/chat/cnew");
+  } finally {
+    await h.close();
+  }
+});
+
+test("new_chat false with no conversation on the tab creates a new thread", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_HOME)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Force continue", new_chat: false, project: "force-test", timeout_seconds: 60 },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "no_existing_thread");
+    assert.equal(data.continued, false);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
 test("rate-limit replies return rate_limited instead of ok", async () => {
   const h = await startHarness({
     browse: {
@@ -1118,8 +1416,20 @@ test("ask_panel runs requested chatbots concurrently and resolves the project on
     const calls = await h.readBrowseCalls();
     const sends = callsOf(calls, "execute", "POLYMIND_SEND");
     assert.equal(sends.length, 2);
-    const times = sends.map((call) => Number(call.ts)).sort((a, b) => a - b);
-    assert.ok(times[1] - times[0] < 300, `send start times should overlap: ${times.join(", ")}`);
+    const sendIndices = calls
+      .map((call, index) =>
+        call.kind === "execute" && call.marker === "POLYMIND_SEND" ? index : -1,
+      )
+      .filter((index) => index >= 0);
+    const firstPollIndex = calls.findIndex(
+      (call) => call.kind === "execute" && call.marker === "POLYMIND_POLL",
+    );
+    assert.equal(sendIndices.length, 2);
+    assert.ok(firstPollIndex > 0);
+    assert.ok(
+      sendIndices.every((index) => index < firstPollIndex),
+      `both sends should start before any poll: sends at ${sendIndices.join(", ")}, first poll at ${firstPollIndex}`,
+    );
     assert.equal((await h.readOpencodeCalls()).length, 1);
 
     const claudeState = await h.readState("claude");

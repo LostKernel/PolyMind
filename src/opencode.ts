@@ -16,6 +16,7 @@ export interface ResolveProjectOptions {
   platform?: NodeJS.Platform;
   cacheTtlMs?: number;
   now?: () => number;
+  deadline?: number;
 }
 
 interface CacheEntry {
@@ -150,13 +151,14 @@ async function lookupSessionProject(
   sessionID: string,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
+  timeoutMs: number,
 ): Promise<ProjectIdentity | null> {
   const args = ["api", "get", `/api/session/${encodeURIComponent(sessionID)}`];
   const { command, args: fullArgs } = buildOpencodeCommand(candidate, args, platform);
   const res = await runProcess(command, fullArgs, {
     env,
     platform,
-    timeoutMs: 10000,
+    timeoutMs: Math.max(1, Math.min(10000, Math.floor(timeoutMs))),
   });
   if (res.spawnError || res.timedOut || res.code !== 0) return null;
   const parsed = parseJsonObject(res.stdout);
@@ -206,8 +208,11 @@ export async function resolveProjectIdentity(
     }
 
     let identity: ProjectIdentity | null = null;
+    const deadline = opts.deadline;
     for (const candidate of await resolveCandidates(env, platform)) {
-      identity = await lookupSessionProject(candidate, sessionID, env, platform);
+      const remaining = deadline === undefined ? 10000 : deadline - now();
+      if (remaining <= 0) break;
+      identity = await lookupSessionProject(candidate, sessionID, env, platform, remaining);
       if (identity) break;
     }
     const resolved: ProjectIdentity =
