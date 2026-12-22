@@ -27,7 +27,6 @@ function waitWithTimeout(
       settled = true;
       reject(new LockTimeoutError(`Timed out waiting for in-process lock: ${key}`));
     }, Math.max(0, timeoutMs));
-    timer.unref?.();
     promise.then(
       () => {
         if (settled) return;
@@ -104,6 +103,16 @@ function defaultIsPidAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
+}
+
+function isLockContentionError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "EEXIST") return true;
+  // On Windows, creating a file while another handle is deleting it can fail
+  // with EPERM/EACCES/EBUSY (delete-pending or sharing violation) rather than
+  // EEXIST. Treat those as contention and retry until the deadline.
+  if (process.platform !== "win32") return false;
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
 }
 
 function parseLockRecord(raw: string): LockRecord | null {
@@ -193,8 +202,10 @@ async function tryReclaim(
   try {
     handle = await fs.open(guardPath, "wx", 0o600);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-    await removeStaleGuard(guardPath, nowMs, staleMs);
+    if (!isLockContentionError(err)) throw err;
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") {
+      await removeStaleGuard(guardPath, nowMs, staleMs);
+    }
     return false;
   }
   try {
@@ -284,7 +295,7 @@ export async function acquireFileLock(
         }
       };
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (!isLockContentionError(err)) throw err;
     }
 
     const existing = await readExistingLock(lockPath, now(), staleMs, isPidAlive);
