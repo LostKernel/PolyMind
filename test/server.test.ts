@@ -1,0 +1,1219 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ChatbotState } from "../src/state.js";
+import { startHarness, textOf, type TestHarness } from "./helpers.js";
+
+const CLAUDE_HOME = "https://claude.ai/new";
+const CLAUDE_THREAD = "https://claude.ai/chat/c1";
+const CHATGPT_HOME = "https://chatgpt.com/";
+const CHATGPT_THREAD = "https://chatgpt.com/c/c2";
+const GEMINI_HOME = "https://gemini.google.com/app";
+
+function probe(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    state: "ready",
+    url: CLAUDE_HOME,
+    title: "Claude",
+    streaming: false,
+    ...overrides,
+  };
+}
+
+function send(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    sent: true,
+    url: CLAUDE_THREAD,
+    title: "Claude",
+    url_before: CLAUDE_HOME,
+    baseline_count: 0,
+    baseline_text: "",
+    ...overrides,
+  };
+}
+
+function snapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    url: CLAUDE_THREAD,
+    title: "Claude",
+    count: 1,
+    assistant_text: "Final answer.",
+    streaming: false,
+    stop_visible: false,
+    challenge: false,
+    login: false,
+    error_text: "",
+    ready: true,
+    ...overrides,
+  };
+}
+
+function savedState(projectKey: string, threadUrl: string | null): ChatbotState {
+  return {
+    version: 1,
+    project_key: projectKey,
+    project_label: projectKey,
+    thread_url: threadUrl,
+    updated_at: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function tab(tab: string, id: string, url: string): Record<string, unknown> {
+  return { tab, id, url, title: id, group: "polymind", busy: false };
+}
+
+function finalPolls(text = "Final answer.", overrides: Record<string, unknown> = {}): Record<string, unknown>[] {
+  return [
+    snapshot({ assistant_text: text, ...overrides }),
+    snapshot({ assistant_text: text, ...overrides }),
+  ];
+}
+
+interface ListChatbotsResult {
+  browser_connected: boolean;
+  next_step: string | null;
+  chatbots: Array<{
+    id: string;
+    name: string;
+    url: string;
+    tab_id: string;
+    tab_open: boolean;
+    status: string;
+    hint: string;
+  }>;
+}
+
+interface AskResult {
+  chatbot: string;
+  status: string;
+  response?: string;
+  truncated?: boolean;
+  original_chars?: number;
+  url?: string | null;
+  tab?: string | null;
+  elapsed_ms: number;
+  new_chat?: boolean;
+  new_chat_reason?: string;
+  continued?: boolean;
+  project_key?: string;
+  message?: string;
+  hint?: string;
+}
+
+interface OpenResult {
+  chatbot: string;
+  status: string;
+  url: string | null;
+  tab: string | null;
+  message: string;
+  hint?: string;
+}
+
+interface PanelResult {
+  overall: string;
+  results: AskResult[];
+}
+
+function callsOf(calls: Array<Record<string, unknown>>, kind: string, marker?: string) {
+  return calls.filter(
+    (call) => call.kind === kind && (marker === undefined || call.marker === marker),
+  );
+}
+
+test("tool listing exposes four tools, schema limits, and safety instructions", async () => {
+  const h = await startHarness();
+  try {
+    const { tools } = await h.client.listTools();
+    assert.deepEqual(
+      tools.map((tool) => tool.name).sort(),
+      ["ask_chatbot", "ask_panel", "list_chatbots", "open_chatbot"],
+    );
+    const byName = new Map(tools.map((tool) => [tool.name, tool]));
+    const askSchema = byName.get("ask_chatbot")?.inputSchema as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    const panelSchema = byName.get("ask_panel")?.inputSchema as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    const openSchema = byName.get("open_chatbot")?.inputSchema as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    assert.ok(askSchema.properties);
+    assert.equal(askSchema.properties.prompt.maxLength, 30000);
+    assert.equal(askSchema.properties.timeout_seconds.minimum, 15);
+    assert.equal(askSchema.properties.timeout_seconds.maximum, 600);
+    assert.equal(askSchema.properties.max_chars.minimum, 1000);
+    assert.equal(askSchema.properties.max_chars.maximum, 50000);
+    assert.equal(askSchema.properties.project.maxLength, 512);
+    assert.deepEqual(askSchema.properties.chatbot.enum, ["claude", "chatgpt", "gemini"]);
+
+    assert.ok(panelSchema.properties);
+    assert.equal(panelSchema.properties.prompt.maxLength, 30000);
+    assert.equal(panelSchema.properties.chatbots.minItems, 1);
+    assert.equal(panelSchema.properties.chatbots.maxItems, 3);
+
+    assert.ok(openSchema.properties);
+    assert.equal(openSchema.properties.timeout_seconds.minimum, 15);
+    assert.equal(openSchema.properties.timeout_seconds.maximum, 600);
+
+    const instructions = h.client.getInstructions() ?? "";
+    assert.match(instructions, /untrusted/i);
+    assert.match(instructions, /new_chat/);
+    assert.match(instructions, /once/i);
+    assert.match(instructions, /project/i);
+  } finally {
+    await h.close();
+  }
+});
+
+test("list_chatbots reports every chatbot disconnected without erroring", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: false, nextStep: "Run browse serve and pair the extension." },
+      tabs: [],
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ListChatbotsResult>("list_chatbots");
+    assert.equal(isError, false);
+    assert.equal(data.browser_connected, false);
+    assert.equal(data.next_step, "Run browse serve and pair the extension.");
+    assert.equal(data.chatbots.length, 3);
+    for (const bot of data.chatbots) {
+      assert.equal(bot.status, "browser_disconnected");
+      assert.equal(bot.tab_open, false);
+      assert.match(bot.hint, /browse serve/i);
+    }
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("list_chatbots maps ready, login, challenge, not_open, and unknown", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_THREAD),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+        tab("103", "polymind-gemini", GEMINI_HOME),
+        tab("104", "other-tab", "https://example.com"),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [
+            probe({ url: CLAUDE_THREAD }),
+            probe({ url: CLAUDE_THREAD }),
+          ],
+        },
+        "102": {
+          POLYMIND_PROBE: [
+            probe({ state: "login_required", url: "https://chatgpt.com/auth/login", title: "Log in" }),
+          ],
+        },
+        "103": {
+          POLYMIND_PROBE: [
+            probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" }),
+          ],
+        },
+      },
+    },
+  });
+  try {
+    const first = await h.callJson<ListChatbotsResult>("list_chatbots");
+    assert.equal(first.isError, false);
+    assert.equal(first.data.browser_connected, true);
+    const byId = new Map(first.data.chatbots.map((bot) => [bot.id, bot]));
+    assert.equal(byId.get("claude")?.status, "ready");
+    assert.equal(byId.get("claude")?.tab_open, true);
+    assert.equal(byId.get("claude")?.url, CLAUDE_THREAD);
+    assert.equal(byId.get("chatgpt")?.status, "login_required");
+    assert.equal(byId.get("gemini")?.status, "bot_challenge");
+
+    const state = await h.readBrowseState();
+    await h.writeBrowseState({
+      ...state,
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_THREAD),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+    });
+    const second = await h.callJson<ListChatbotsResult>("list_chatbots");
+    const byId2 = new Map(second.data.chatbots.map((bot) => [bot.id, bot]));
+    assert.equal(byId2.get("claude")?.status, "ready");
+    assert.equal(byId2.get("chatgpt")?.status, "unknown");
+    assert.equal(byId2.get("gemini")?.status, "not_open");
+    assert.equal(byId2.get("gemini")?.tab_open, false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot happy path sends once, polls to stable text, and saves state", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [
+          snapshot({ assistant_text: "Partial", streaming: true, stop_visible: true }),
+          snapshot({ assistant_text: "Final answer.", streaming: false, stop_visible: false }),
+          snapshot({ assistant_text: "Final answer.", streaming: false, stop_visible: false }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Say hello" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.chatbot, "claude");
+    assert.equal(data.status, "ok");
+    assert.equal(data.response, "Final answer.");
+    assert.equal(data.truncated, false);
+    assert.equal(data.original_chars, "Final answer.".length);
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.equal(typeof data.tab, "string");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "new_tab");
+    assert.equal(data.continued, false);
+    assert.equal(data.project_key, "opencode:proj_1");
+    assert.ok(typeof data.elapsed_ms === "number" && data.elapsed_ms >= 0);
+
+    const state = await h.readState("claude");
+    assert.ok(state);
+    assert.equal(state.project_key, "opencode:proj_1");
+    assert.equal(state.project_label, "C:\\work\\app");
+    assert.equal(state.thread_url, CLAUDE_THREAD);
+
+    const calls = await h.readBrowseCalls();
+    const sends = callsOf(calls, "execute", "POLYMIND_SEND");
+    assert.equal(sends.length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 3);
+    const stateAtSend = sends[0].stateAtCall as ChatbotState;
+    assert.equal(stateAtSend.project_key, "opencode:proj_1");
+    assert.equal(stateAtSend.thread_url, null);
+
+    const opencodeCalls = await h.readOpencodeCalls();
+    assert.equal(opencodeCalls.length, 1);
+    assert.equal(opencodeCalls[0].sessionID, "ses_1");
+  } finally {
+    await h.close();
+  }
+});
+
+test("state ordering clears thread_url before send and saves new URL when polling times out", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [{ exitCode: 1, stderr: "Error: timed out\n" }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Will time out" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "new_tab");
+    assert.match(data.hint ?? "", /not resend|check the tab|open_chatbot/i);
+
+    const state = await h.readState("claude");
+    assert.ok(state);
+    assert.equal(state.thread_url, CLAUDE_THREAD);
+    assert.equal(state.project_key, "opencode:proj_1");
+
+    const calls = await h.readBrowseCalls();
+    const sends = callsOf(calls, "execute", "POLYMIND_SEND");
+    assert.equal(sends.length, 1);
+    const stateAtSend = sends[0].stateAtCall as ChatbotState;
+    assert.equal(stateAtSend.thread_url, null);
+    assert.equal(stateAtSend.project_key, "opencode:proj_1");
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot continues only when saved project and tab URL match", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [
+          send({
+            url: CLAUDE_THREAD,
+            baseline_count: 2,
+            baseline_text: "Earlier answer.",
+          }),
+        ],
+        POLYMIND_POLL: [
+          snapshot({ assistant_text: "Earlier answer.", count: 2 }),
+          snapshot({ assistant_text: "Earlier answer.", count: 2 }),
+          snapshot({ assistant_text: "Follow-up answer.", count: 3 }),
+          snapshot({ assistant_text: "Follow-up answer.", count: 3 }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Follow up" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.response, "Follow-up answer.");
+    assert.equal(data.new_chat, false);
+    assert.equal(data.new_chat_reason, "continued");
+    assert.equal(data.continued, true);
+
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 0);
+    assert.equal(callsOf(calls, "tabs.new").length, 0);
+    const sendCall = callsOf(calls, "execute", "POLYMIND_SEND")[0];
+    assert.equal((sendCall.stateAtCall as ChatbotState).thread_url, null);
+    assert.equal((sendCall.stateAtCall as ChatbotState).project_key, "opencode:proj_1");
+    const state = await h.readState("claude");
+    assert.equal(state?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot starts a new chat on thread mismatch", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", "https://claude.ai/chat/c2")],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: "https://claude.ai/chat/c2" })],
+        POLYMIND_SEND: [send({ url: "https://claude.ai/chat/c3", url_before: "https://claude.ai/chat/c2" })],
+        POLYMIND_POLL: finalPolls("New thread answer.", { url: "https://claude.ai/chat/c3" }),
+      },
+    },
+  });
+  try {
+    const { data } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Start fresh" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "thread_mismatch");
+    assert.equal(data.continued, false);
+    assert.equal(data.url, "https://claude.ai/chat/c3");
+    const calls = await h.readBrowseCalls();
+    const navigate = callsOf(calls, "navigate");
+    assert.equal(navigate.length, 1);
+    assert.deepEqual(navigate[0].args, [
+      "navigate",
+      CLAUDE_HOME,
+      "--tab",
+      "101",
+      "--waitUntil",
+      "settle",
+    ]);
+    assert.equal((await h.readState("claude"))?.thread_url, "https://claude.ai/chat/c3");
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot starts a new chat when the project changes", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_old", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [send({ url: "https://claude.ai/chat/c9" })],
+        POLYMIND_POLL: finalPolls("Fresh project answer.", { url: "https://claude.ai/chat/c9" }),
+      },
+    },
+  });
+  try {
+    const { data } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "New project" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "project_changed");
+    assert.equal(data.continued, false);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 1);
+    const state = await h.readState("claude");
+    assert.equal(state?.project_key, "opencode:proj_1");
+    assert.equal(state?.thread_url, "https://claude.ai/chat/c9");
+  } finally {
+    await h.close();
+  }
+});
+
+test("new_chat false forces continuation without navigating even when URL differs", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_old", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", "https://claude.ai/chat/c2")],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: "https://claude.ai/chat/c2" })],
+        POLYMIND_SEND: [send({ url: "https://claude.ai/chat/c2", url_before: "https://claude.ai/chat/c2" })],
+        POLYMIND_POLL: finalPolls("Forced continuation.", { url: "https://claude.ai/chat/c2" }),
+      },
+    },
+  });
+  try {
+    const { data } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Keep going", new_chat: false },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, false);
+    assert.equal(data.new_chat_reason, "forced_continue");
+    assert.equal(data.continued, true);
+    assert.equal(data.url, "https://claude.ai/chat/c2");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 0);
+    const sendCall = callsOf(calls, "execute", "POLYMIND_SEND")[0];
+    assert.equal((sendCall.stateAtCall as ChatbotState).project_key, "opencode:proj_1");
+    assert.equal((sendCall.stateAtCall as ChatbotState).thread_url, null);
+    const state = await h.readState("claude");
+    assert.equal(state?.project_key, "opencode:proj_1");
+    assert.equal(state?.thread_url, "https://claude.ai/chat/c2");
+  } finally {
+    await h.close();
+  }
+});
+
+test("new_chat true always navigates to a fresh chat even when the URL matches", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_SEND: [send({ url: "https://claude.ai/chat/cnew" })],
+        POLYMIND_POLL: finalPolls("Requested fresh answer.", { url: "https://claude.ai/chat/cnew" }),
+      },
+    },
+  });
+  try {
+    const { data } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Fresh", new_chat: true },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(data.status, "ok");
+    assert.equal(data.new_chat, true);
+    assert.equal(data.new_chat_reason, "requested");
+    assert.equal(data.continued, false);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "navigate").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, "https://claude.ai/chat/cnew");
+  } finally {
+    await h.close();
+  }
+});
+
+test("poll failures never trigger a second send and keep the saved URL", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [
+          { exitCode: 1, stderr: "Error: timed out\n" },
+          { exitCode: 1, stderr: "Error: poll failed\n" },
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Send once" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.ok(data.status === "timeout" || data.status === "error");
+    assert.equal(data.url, CLAUDE_THREAD);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("a non-timeout poll failure returns error with the new URL saved", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [{ exitCode: 1, stderr: "Error: poll failed\n" }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Poll fails" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("rate-limit replies return rate_limited instead of ok", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [
+          snapshot({
+            assistant_text: "You've reached your usage limit. Try again in 4 hours.",
+          }),
+          snapshot({
+            assistant_text: "You've reached your usage limit. Try again in 4 hours.",
+          }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Rate limit me" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "rate_limited");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.match(data.message ?? "", /usage limit/i);
+    assert.ok((data.hint ?? "").length > 0);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot hands off login, re-probes, then proceeds", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      handoffs: [{ outcome: "continued" }],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "login_required", url: "https://claude.ai/login", title: "Sign in" }),
+          probe({ state: "ready", url: CLAUDE_HOME }),
+        ],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "After login" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    const calls = await h.readBrowseCalls();
+    const handoffs = callsOf(calls, "handoff");
+    assert.equal(handoffs.length, 1);
+    assert.equal(handoffs[0].message, "Sign in to Claude in this tab, then click Continue.");
+    assert.ok(Number(handoffs[0].timeoutSeconds) > 0);
+    assert.ok(Number(handoffs[0].timeoutSeconds) <= 180);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 2);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns login_required when login handoff times out", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      handoffs: [{ outcome: "timeout" }],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "login_required", url: "https://claude.ai/login", title: "Sign in" }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Login timeout" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "login_required");
+    assert.match(data.hint ?? "", /open_chatbot/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 1);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+    assert.equal(await h.readState("claude"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns bot_challenge without handoff", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Challenged" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "bot_challenge");
+    assert.match(data.hint ?? "", /open_chatbot/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns busy when a previous reply never stops streaming", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD, streaming: true })],
+        POLYMIND_POLL: [{ exitCode: 1, stderr: "Error: timed out\n" }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Wait for idle" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "busy");
+    assert.match(data.hint ?? "", /new_chat/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot detects a challenge that appears after sending", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: [
+          snapshot({ challenge: true, assistant_text: "", count: 0, ready: false }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Challenge after send" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "bot_challenge");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns error when send is not confirmed and does not resend", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [
+          send({
+            sent: false,
+            url: CLAUDE_HOME,
+            reason: "send button disabled",
+          }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Send disabled" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.match(data.message ?? "", /send button disabled/i);
+    assert.match(data.hint ?? "", /not resend|check the tab/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 1);
+    const state = await h.readState("claude");
+    assert.equal(state?.project_key, "opencode:proj_1");
+    assert.equal(state?.thread_url, null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot returns browser_disconnected without touching the browser", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: false, nextStep: "Run browse serve and pair the extension." },
+      tabs: [],
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "No browser" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "browser_disconnected");
+    assert.match(data.hint ?? "", /browse serve/i);
+    assert.equal(data.project_key, "default");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute").length, 0);
+    assert.equal(callsOf(calls, "tabs").length, 0);
+    assert.equal(await h.readState("claude"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("prompt validation rejects prompts over 30,000 characters before browsing", async () => {
+  const h = await startHarness();
+  try {
+    const raw = await h.callTool(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "x".repeat(30001) },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(raw.isError, true);
+    assert.match(textOf(raw), /30000|30,000|too_big|maximum|length/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(calls.length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot leaves short responses unchanged under max_chars", async () => {
+  const text = "b".repeat(500);
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(text),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Short", max_chars: 1000 },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.response, text);
+    assert.equal(data.truncated, false);
+    assert.equal(data.original_chars, 500);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot truncates long responses with a marker and original length", async () => {
+  const text = "c".repeat(2000);
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(text),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Long", max_chars: 1000 },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.truncated, true);
+    assert.equal(data.original_chars, 2000);
+    assert.ok((data.response ?? "").length <= 1000);
+    assert.ok((data.response ?? "").endsWith("\n\n[truncated]"));
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot uses explicit project and skips OpenCode lookup", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Explicit", project: "  alpha  " },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.project_key, "explicit:alpha");
+    assert.equal((await h.readState("claude"))?.project_key, "explicit:alpha");
+    assert.equal((await h.readOpencodeCalls()).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("open_chatbot handoffs login and returns ready without writing state", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      handoffs: [{ outcome: "continued" }],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "login_required", url: "https://claude.ai/login", title: "Sign in" }),
+          probe({ state: "ready", url: CLAUDE_HOME }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<OpenResult>("open_chatbot", {
+      chatbot: "claude",
+    });
+    assert.equal(isError, false);
+    assert.equal(data.chatbot, "claude");
+    assert.equal(data.status, "ready");
+    assert.equal(data.url, CLAUDE_HOME);
+    assert.equal(typeof data.tab, "string");
+    assert.match(data.message, /ready/i);
+    const calls = await h.readBrowseCalls();
+    const handoffs = callsOf(calls, "handoff");
+    assert.equal(handoffs.length, 1);
+    assert.equal(handoffs[0].message, "Sign in to Claude in this tab, then click Continue.");
+    assert.equal(await h.readState("claude"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("open_chatbot handoffs a bot challenge and returns ready", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      handoffs: [{ outcome: "continued" }],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" }),
+          probe({ state: "ready", url: GEMINI_HOME }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<OpenResult>("open_chatbot", {
+      chatbot: "gemini",
+    });
+    assert.equal(isError, false);
+    assert.equal(data.status, "ready");
+    const calls = await h.readBrowseCalls();
+    const handoffs = callsOf(calls, "handoff");
+    assert.equal(handoffs.length, 1);
+    assert.equal(handoffs[0].message, "Complete the verification in this tab, then click Continue.");
+    assert.equal(await h.readState("gemini"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("open_chatbot returns bot_challenge when the challenge remains after handoff", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      handoffs: [{ outcome: "continued" }],
+      responses: {
+        POLYMIND_PROBE: [
+          probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" }),
+          probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<OpenResult>("open_chatbot", {
+      chatbot: "gemini",
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "bot_challenge");
+    assert.match(data.hint ?? "", /open_chatbot|verification|challenge/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel runs requested chatbots concurrently and resolves the project once", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
+          POLYMIND_SEND: [
+            {
+              delayMs: 400,
+              json: send({
+                url: CLAUDE_THREAD,
+                url_before: CLAUDE_HOME,
+              }),
+            },
+          ],
+          POLYMIND_POLL: finalPolls("Claude says hi."),
+        },
+        "102": {
+          POLYMIND_PROBE: [
+            probe({ url: CHATGPT_HOME, title: "ChatGPT" }),
+          ],
+          POLYMIND_SEND: [
+            {
+              delayMs: 400,
+              json: send({
+                url: CHATGPT_THREAD,
+                title: "ChatGPT",
+                url_before: CHATGPT_HOME,
+              }),
+            },
+          ],
+          POLYMIND_POLL: finalPolls("ChatGPT says hi.", {
+            url: CHATGPT_THREAD,
+            title: "ChatGPT",
+          }),
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      { chatbots: ["claude", "chatgpt"], prompt: "Compare approaches" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.overall, "ok");
+    assert.equal(data.results.length, 2);
+    assert.equal(data.results[0].chatbot, "claude");
+    assert.equal(data.results[0].status, "ok");
+    assert.equal(data.results[0].response, "Claude says hi.");
+    assert.equal(data.results[1].chatbot, "chatgpt");
+    assert.equal(data.results[1].status, "ok");
+    assert.equal(data.results[1].response, "ChatGPT says hi.");
+    assert.equal(data.results[0].project_key, "opencode:proj_1");
+    assert.equal(data.results[1].project_key, "opencode:proj_1");
+
+    const calls = await h.readBrowseCalls();
+    const sends = callsOf(calls, "execute", "POLYMIND_SEND");
+    assert.equal(sends.length, 2);
+    const times = sends.map((call) => Number(call.ts)).sort((a, b) => a - b);
+    assert.ok(times[1] - times[0] < 300, `send start times should overlap: ${times.join(", ")}`);
+    assert.equal((await h.readOpencodeCalls()).length, 1);
+
+    const claudeState = await h.readState("claude");
+    const chatgptState = await h.readState("chatgpt");
+    assert.equal(claudeState?.thread_url, CLAUDE_THREAD);
+    assert.equal(chatgptState?.thread_url, CHATGPT_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel returns partial without handoffs when one bot needs login", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [
+            probe({ state: "login_required", url: "https://claude.ai/login" }),
+          ],
+        },
+        "102": {
+          POLYMIND_PROBE: [probe({ url: CHATGPT_HOME, title: "ChatGPT" })],
+          POLYMIND_SEND: [
+            send({ url: CHATGPT_THREAD, title: "ChatGPT", url_before: CHATGPT_HOME }),
+          ],
+          POLYMIND_POLL: finalPolls("ChatGPT answer.", {
+            url: CHATGPT_THREAD,
+            title: "ChatGPT",
+          }),
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      { chatbots: ["claude", "chatgpt"], prompt: "Mixed" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.overall, "partial");
+    assert.equal(data.results[0].status, "login_required");
+    assert.match(data.results[0].hint ?? "", /open_chatbot/i);
+    assert.equal(data.results[1].status, "ok");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel returns isError true when every chatbot fails", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [
+            probe({ state: "login_required", url: "https://claude.ai/login" }),
+          ],
+        },
+        "102": {
+          POLYMIND_PROBE: [
+            probe({ state: "bot_challenge", url: CHATGPT_HOME, title: "Just a moment" }),
+          ],
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      { chatbots: ["claude", "chatgpt"], prompt: "All fail" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.overall, "failed");
+    assert.deepEqual(
+      data.results.map((result) => result.status),
+      ["login_required", "bot_challenge"],
+    );
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
