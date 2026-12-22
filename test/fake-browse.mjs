@@ -25,7 +25,11 @@ function acquireLock() {
       fs.closeSync(fd);
       return;
     } catch (err) {
-      if (err.code !== "EEXIST" || Date.now() > deadline) throw err;
+      const contention =
+        err.code === "EEXIST" ||
+        (process.platform === "win32" &&
+          (err.code === "EPERM" || err.code === "EACCES" || err.code === "EBUSY"));
+      if (!contention || Date.now() > deadline) throw err;
       sleepSync(5);
     }
   }

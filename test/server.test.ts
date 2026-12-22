@@ -1364,7 +1364,7 @@ test("ask_panel runs requested chatbots concurrently and resolves the project on
           POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
           POLYMIND_SEND: [
             {
-              delayMs: 400,
+              delayMs: 1000,
               json: send({
                 url: CLAUDE_THREAD,
                 url_before: CLAUDE_HOME,
@@ -1379,7 +1379,7 @@ test("ask_panel runs requested chatbots concurrently and resolves the project on
           ],
           POLYMIND_SEND: [
             {
-              delayMs: 400,
+              delayMs: 1000,
               json: send({
                 url: CHATGPT_THREAD,
                 title: "ChatGPT",
@@ -1402,7 +1402,7 @@ test("ask_panel runs requested chatbots concurrently and resolves the project on
       { sessionID: "ses_1" },
     );
     assert.equal(isError, false);
-    assert.equal(data.overall, "ok");
+    assert.equal(data.overall, "ok", JSON.stringify(data.results));
     assert.equal(data.results.length, 2);
     assert.equal(data.results[0].chatbot, "claude");
     assert.equal(data.results[0].status, "ok");
