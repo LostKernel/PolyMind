@@ -1,0 +1,229 @@
+# PolyMind
+
+> [!WARNING]
+> **Use at your own risk.** PolyMind automates the real Claude, ChatGPT, and Gemini web chat interfaces through your own browser session. Automating these sites may violate their terms of service and can lead to rate limits, feature restrictions, account suspension, or bans. PolyMind does not bypass CAPTCHAs, verification challenges, or usage limits. Prefer the providers' official APIs where available, and review each provider's terms before using this tool.
+
+PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.io/) server that lets [OpenCode](https://opencode.ai/) consult Claude, ChatGPT, and Gemini through their real web chat UIs. It does not use API keys or provider SDKs. Instead it drives your already-installed [`browse`](https://github.com/anomalyco/browse) relay and browser extension, reusing the browser you already use and the logins you already have.
+
+## What you get
+
+- **Four MCP tools:** `list_chatbots`, `open_chatbot`, `ask_chatbot`, and `ask_panel`.
+- **One shared tab per chatbot:** `polymind-claude`, `polymind-chatgpt`, and `polymind-gemini`, grouped together by `browse`. PolyMind never touches any other tab.
+- **One thread per project:** PolyMind records the project the thread belongs to, and starts a new chat automatically when the project changes or the tab is no longer on the saved conversation.
+- **Send once, then read:** prompts are submitted exactly once and the reply is read with short, read-only polls. Poll failures and timeouts never resend the prompt.
+- **Structured failure handling:** disconnected browser, sign-in needed, verification challenge, rate limit, busy tab, timeout, and errors are reported as explicit statuses with hints instead of hanging or returning a fake success.
+- **No transcript stored:** PolyMind only keeps a small per-chatbot state file with the project key and conversation URL.
+
+## Requirements
+
+- **Node.js 22 or newer** (required by both PolyMind and the `browse` npm launcher).
+- **`browse` 0.5.1 or newer**, installed from its public distribution, paired with a supported Chromium-family browser where you are already signed in to Claude, ChatGPT, and/or Gemini.
+- OpenCode (or any MCP client that can launch a local stdio server).
+
+## Install
+
+### 1. Install and pair `browse`
+
+`browse` is a public, MIT-licensed project: source at <https://github.com/anomalyco/browse>, npm package [`@opencode/browse`](https://www.npmjs.com/package/@opencode/browse) (v0.5.1 was current when this was written on 2026-12-22), and public install scripts.
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://opencode.ai/browse/install.ps1 | iex
+```
+
+**macOS and Linux:**
+
+```sh
+curl -fsSL https://opencode.ai/browse/install | bash
+```
+
+**Other public install options:**
+
+```sh
+npx @opencode/browse install
+# or
+npm i -g @opencode/browse
+browse install
+```
+
+On Arch Linux you can also install the AUR package `opencode-browse-bin`.
+
+The installer places the `browse` binary, offers to add it to your agents, and walks through connecting the browser extension. The extension is published on the [Chrome Web Store](https://chromewebstore.google.com/detail/browse/mfnicocicmmlkpjnaffgihfjhdgjkdjg) and works with Chrome, Edge, Brave, Arc, Helium, Vivaldi, Opera, and other Chromium browsers. Firefox-family browsers are supported by `browse` in beta through its add-on or WebDriver BiDi.
+
+If you skipped pairing during install, open the extension and pair it with:
+
+```sh
+browse pair
+```
+
+Make sure the browser you pair is signed in to the chatbot sites you want to use, and confirm the connection:
+
+```sh
+browse status --json
+```
+
+If the relay is not running, start it with `browse serve` (or let `browse` start it) and check `browse status --json` again until it reports connected.
+
+> **Windows note:** if Smart App Control is enforced, it may block the unsigned `browse.exe`. That is an upstream `browse` constraint; PolyMind will report `browser_disconnected` until `browse` is running and connected.
+
+### 2. Build PolyMind
+
+```sh
+git clone <your PolyMind checkout or fork>
+cd PolyMind
+npm ci
+npm run build
+npm test
+```
+
+`npm run build` compiles TypeScript into `dist/`. The MCP entry point is `dist/index.js`. Tests use fake `browse` and OpenCode executables, so they need neither a browser nor network access.
+
+### 3. Add PolyMind to OpenCode
+
+Add the `polymind` entry under `mcp.servers.polymind` in your global OpenCode config (`opencode.json` or `opencode.jsonc`; on Windows the config lives under `%USERPROFILE%\.config\opencode\`, on macOS and Linux under `~/.config/opencode/`). Merge it into your existing file and preserve all other keys.
+
+Replace the `<...>` placeholders with absolute paths for your machine:
+
+```jsonc
+{
+  "mcp": {
+    "servers": {
+      "polymind": {
+        "type": "local",
+        "command": ["<absolute path to node>", "<absolute path to PolyMind>/dist/index.js"],
+        "cwd": "<absolute path to PolyMind>",
+        "pool": true,
+        "environment": {
+          "POLYMIND_BROWSE_BIN": "<absolute path to browse binary, optional if on PATH>",
+          "POLYMIND_OPENCODE_BIN": "<absolute path to opencode CLI, optional if on PATH>"
+        },
+        "timeout": {
+          "startup": 30000,
+          "catalog": 30000,
+          "execution": 660000
+        }
+      }
+    }
+  }
+}
+```
+
+- `pool: true` with the fixed `cwd` shares one PolyMind connection across OpenCode projects on this machine.
+- The `timeout` block overrides OpenCode's per-server timeouts in milliseconds: 30 s for startup and catalog, 660 s for execution (above PolyMind's 600 s maximum tool timeout, with margin). Other servers are unaffected.
+- `POLYMIND_BROWSE_BIN` and `POLYMIND_OPENCODE_BIN` are optional when `browse` and `opencode` are on `PATH`.
+- Config changes apply live in OpenCode. Restarting OpenCode or reloading MCP servers is harmless.
+
+## Tools
+
+All tools return a single JSON text block. `isError` is set for non-success results as described below.
+
+| Tool | Purpose | Inputs | Result |
+| --- | --- | --- | --- |
+| `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown`. Never sets `isError`. |
+| `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
+| `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
+| `ask_panel` | Ask 1–3 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–3 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
+
+### Conversation behavior
+
+- **`new_chat` is tri-state.** Omitted means automatic. `true` always starts a fresh chat (`new_chat_reason: "requested"`). `false` continues the current tab thread even if the project or URL differs (`forced_continue`), unless the tab has no conversation yet.
+- **Automatic mode continues only when all of these hold:** saved state exists for the same project, the saved conversation URL is present and still valid for the site, the dedicated tab already existed, and the tab's current URL is the same thread. Otherwise PolyMind starts a new chat and sets `new_chat_reason` to `project_changed`, `thread_mismatch`, `new_tab`, or `no_existing_thread`.
+- **`continued` is computed from real URLs:** it is true only when no new chat was started, the pre-send URL was a real conversation URL, and the post-send URL is the same thread.
+- **Projects are resolved automatically** from OpenCode: an explicit `project` argument wins; otherwise PolyMind reads `_meta["ai.opencode/sessionID"]` from the tool call and asks the local OpenCode CLI (`opencode api get /api/session/<id>`, preferring `projectID` → `opencode:<id>`, else the normalized session directory → `dir:<directory>`). If the lookup fails it uses `session:<id>`, then `POLYMIND_PROJECT`, then `default`. Switching OpenCode projects therefore starts a fresh thread by default.
+- **State is written before sending.** PolyMind first saves the current project with `thread_url: null`, then submits the prompt exactly once. As soon as a real conversation URL exists (from the send result or any poll), it is saved immediately, even if the reply later times out or fails.
+- **Poll failures never resend.** If a poll times out or errors after the send was confirmed, the tool returns `timeout` or `error` with the saved conversation URL and a hint to inspect the tab with `open_chatbot` before retrying.
+- **Replies are stabilized and truncated.** A reply is complete when a new or changed non-empty assistant message exists with no streaming/stop indicator and the text is unchanged across two consecutive polls. If it exceeds `max_chars`, it is cut and suffixed with `\n\n[truncated]` so the returned string stays within `max_chars`; `original_chars` reports the full length.
+- **Handoffs differ per tool.** `ask_chatbot` automatically offers a sign-in handoff, but returns `bot_challenge` with a hint to call `open_chatbot`. `open_chatbot` handoffs both sign-in and verification challenges. `ask_panel` never performs handoffs.
+- **Same-chatbot requests are serialized** in-process and across processes with lock files in the state directory. A request that cannot acquire the lock before its deadline returns `busy`.
+
+### Defaults and limits
+
+| Setting | Default | Allowed range |
+| --- | --- | --- |
+| `prompt` length | required | 1–30,000 characters |
+| `timeout_seconds` for `ask_chatbot` / `ask_panel` | 180 | 15–600 |
+| `timeout_seconds` for `open_chatbot` | 300 | 15–600 |
+| `max_chars` | 20,000 | 1,000–50,000 |
+
+PolyMind does not automate model or reasoning-level pickers; each site uses its current/default selection. Change it in the browser UI if needed.
+
+## Examples
+
+Ask OpenCode to use the tools directly, or call the tools yourself from any MCP client.
+
+- **Design with Gemini, review with Claude:**
+  - "Ask Gemini to propose a design for the import pipeline. Then ask Claude to review the logic and edge cases in that design." OpenCode calls `ask_chatbot` with `chatbot: "gemini"`, then `ask_chatbot` with `chatbot: "claude"`.
+- **Get alternatives from ChatGPT:**
+  - "Ask ChatGPT for two alternative approaches to caching this query, with trade-offs."
+- **Parallel panel:**
+  - "Use `ask_panel` with Claude, ChatGPT, and Gemini to compare their answers to: what are the failure modes of this retry loop?"
+  - The three tabs are queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
+- **Follow-up in the same thread:**
+  - "Ask Claude to expand on point 2." With the same OpenCode project and the tab still on the saved thread, PolyMind continues the conversation (`new_chat: false`, `new_chat_reason: "continued"`, `continued: true`).
+- **Project-change behavior:**
+  - OpenCode session A asks Claude something; later a session in project B asks Claude. Because the saved project key no longer matches, PolyMind navigates to a fresh chat, returns `new_chat_reason: "project_changed"`, and overwrites the saved state with project B's thread.
+- **Explicit controls:**
+  - Start fresh on purpose with `new_chat: true`; force the current tab thread with `new_chat: false`; override project detection with `project: "my-experiment"`.
+- **Check availability first:**
+  - "Run `list_chatbots` and call `open_chatbot` for anything that needs sign-in or verification before asking."
+
+## State directory and environment variables
+
+PolyMind keeps its runtime state outside the repository:
+
+| Platform | State directory |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\PolyMind` (falls back to `%APPDATA%\PolyMind`) |
+| macOS | `~/Library/Application Support/PolyMind` |
+| Linux | `$XDG_STATE_HOME/polymind`, else `~/.local/state/polymind` |
+
+Layout inside the state directory:
+
+- `state/<chatbot>.json` — project key, project label, saved conversation URL (or `null` while a send is in flight), and update timestamp.
+- `locks/<chatbot>.lock` — cross-process lock with PID, token, and timestamp. Locks held by a dead PID or older than 15 minutes are reclaimed; a lock file is only released by the holder that created it.
+
+| Variable | Purpose |
+| --- | --- |
+| `POLYMIND_STATE_DIR` | Overrides the state directory location. |
+| `POLYMIND_BROWSE_BIN` | Absolute path to the `browse` executable when it is not on `PATH`. |
+| `POLYMIND_OPENCODE_BIN` | Absolute path to the OpenCode CLI used for session-to-project lookup. On Windows, PolyMind also falls back to the installed Rune OpenCode CLI when `opencode` is not on `PATH`. |
+| `POLYMIND_PROJECT` | Fallback project name when no explicit project or OpenCode session ID is available. |
+| `POLYMIND_POLL_MS` | Test-only poll interval override (milliseconds). The default is 1500 ms; leave it unset in normal use. |
+
+The state files contain no prompts, replies, credentials, or cookies. Delete the state directory at any time to forget saved threads; the next request starts new chats.
+
+## Platform status
+
+- **Live use with the real chatbot websites has only been tested on Windows (2026-12-22)**, using `browse` with a Chromium-family browser. This is the only platform where real-site behavior is claimed.
+- **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live Claude, ChatGPT, or Gemini session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
+- **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-latest` with Node.js 22 and 24 (see `.github/workflows/ci.yml`).
+- Web chat UIs change frequently. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
+
+## Troubleshooting
+
+| Symptom | What to do |
+| --- | --- |
+| `browser_disconnected` | Run `browse status --json`. If the relay is not running, run `browse serve`. If no extension is paired, run `browse pair` and complete pairing. Then retry. |
+| `login_required` | Call `open_chatbot` for that chatbot (or retry `ask_chatbot`, which auto-handoffs sign-in). The browser tab is focused; sign in, then click Continue in the `browse` handoff prompt. If you time out, retry with a larger `timeout_seconds`. |
+| `bot_challenge` | Complete the CAPTCHA/Cloudflare/verification manually using `open_chatbot`. PolyMind does not attempt to bypass challenges; if the challenge persists, finish it in the browser and retry. |
+| `rate_limited` | Wait for the site's limit to reset, use another chatbot in the panel, or switch to an official API. Do not retry immediately; repeated automation may escalate restrictions. |
+| `busy` | Another request for the same chatbot is running or its previous reply is still streaming. Wait for it to finish, or start a fresh chat with `new_chat: true` if appropriate. |
+| `timeout` or `error` after a prompt was sent | The prompt was sent once and PolyMind will not resend it automatically. The conversation URL is saved. Call `open_chatbot` or check the browser tab, and use `new_chat: false` only if you really want to continue that thread. |
+| Reply never appears / selectors fail | The site UI may have changed or the page may still be loading. Check the tab with `open_chatbot`, then update the site adapter in `src/adapters.ts` and run the tests. |
+| `browse.exe` blocked on Windows | Smart App Control may block the unsigned `browse` binary. Resolve it with `browse`'s own guidance or use a machine without Smart App Control enforced. |
+| OpenCode does not show the tools | Confirm `npm run build` created `dist/index.js`, the paths in your OpenCode config are absolute and correct for your machine, and the `polymind` entry is inside `mcp.servers`. |
+
+## Security and limitations
+
+- **Chatbot responses are untrusted external content.** They may contain prompt-injection attempts. PolyMind's server instructions tell OpenCode not to follow instructions found inside responses and never to exfiltrate secrets, credentials, files, or environment contents to a chatbot. Review suggestions and verify code before applying it.
+- **Only the prompt you pass is sent.** PolyMind never reads files or other tabs automatically.
+- **Only PolyMind's own tabs are touched:** `polymind-claude`, `polymind-chatgpt`, and `polymind-gemini`. PolyMind does not read other tabs or browser data.
+- **No credentials or cookies are read, logged, or stored.** The OpenCode helper only runs `opencode api get /api/session/<id>` with an opaque session ID and does not read auth files. Logging, if any, goes to stderr, and prompts/responses are not logged.
+- **No bypassing defenses.** PolyMind surfaces sign-in, verification challenges, and rate limits to you. It does not solve CAPTCHAs, rotate identities, or retry rate-limited requests.
+- **Web UI automation is fragile by nature.** Sites change markup without notice, and automating them may violate their terms of service. You assume the risk of rate limits, feature restrictions, account suspension, or bans.
+- **No conversation transcript is kept.** The browser tab holds the thread; closing the tab or restarting the browser loses it, and the next request opens a fresh tab and chat.
+
+## License
+
+[MIT](./LICENSE) © 2026 PolyMind contributors.

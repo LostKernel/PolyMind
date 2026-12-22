@@ -31,19 +31,19 @@ test("resolveStateDir prefers POLYMIND_STATE_DIR", () => {
 test("resolveStateDir uses LOCALAPPDATA on Windows and falls back to APPDATA", () => {
   assert.equal(
     resolveStateDir({
-      env: { LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local" },
+      env: { LOCALAPPDATA: "C:\\profiles\\alice\\AppData\\Local" },
       platform: "win32",
-      homedir: "C:\\Users\\alice",
+      homedir: "C:\\profiles\\alice",
     }),
-    "C:\\Users\\alice\\AppData\\Local\\PolyMind",
+    "C:\\profiles\\alice\\AppData\\Local\\PolyMind",
   );
   assert.equal(
     resolveStateDir({
-      env: { APPDATA: "C:\\Users\\alice\\AppData\\Roaming" },
+      env: { APPDATA: "C:\\profiles\\alice\\AppData\\Roaming" },
       platform: "win32",
-      homedir: "C:\\Users\\alice",
+      homedir: "C:\\profiles\\alice",
     }),
-    "C:\\Users\\alice\\AppData\\Roaming\\PolyMind",
+    "C:\\profiles\\alice\\AppData\\Roaming\\PolyMind",
   );
 });
 

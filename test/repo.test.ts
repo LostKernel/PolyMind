@@ -1,0 +1,179 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+
+async function readRepoFile(relativePath: string): Promise<string> {
+  return fs.readFile(path.join(repoRoot, relativePath), "utf8");
+}
+
+const EXCLUDED_DIRS = new Set([
+  "node_modules",
+  "dist",
+  ".git",
+  ".superpowers",
+  "coverage",
+  "docs",
+]);
+
+async function listRepoFiles(dir: string, out: string[] = []): Promise<string[]> {
+  const entries = await fs.readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isDirectory()) {
+      if (EXCLUDED_DIRS.has(entry.name)) continue;
+      await listRepoFiles(path.join(dir, entry.name), out);
+    } else if (entry.isFile()) {
+      out.push(path.join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
+test("README leads with the terms and account risk warning", async () => {
+  const readme = await readRepoFile("README.md");
+  const warningStart = readme.search(/terms of service/i);
+  const firstSection = readme.search(/\r?\n## /);
+  assert.ok(warningStart >= 0, "README must mention terms of service");
+  assert.ok(firstSection >= 0, "README must have section headings");
+  assert.ok(
+    warningStart < firstSection,
+    "the risk warning must appear before the first major section",
+  );
+  assert.match(readme, /rate limits?/i);
+  assert.match(readme, /feature restrictions|account (suspension|restrictions)/i);
+  assert.match(readme, /bans?\b/i);
+  assert.match(readme, /use at your own risk/i);
+  assert.match(readme, /official API/i);
+});
+
+test("README documents public browse availability and install steps for every OS", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /https:\/\/github\.com\/anomalyco\/browse/);
+  assert.match(readme, /@opencode\/browse/);
+  assert.match(readme, /opencode\.ai\/browse\/install\.ps1/);
+  assert.match(readme, /irm https:\/\/opencode\.ai\/browse\/install\.ps1 \| iex/);
+  assert.match(readme, /curl -fsSL https:\/\/opencode\.ai\/browse\/install \| bash/);
+  assert.match(readme, /npx @opencode\/browse install/);
+  assert.match(readme, /opencode-browse-bin/);
+  assert.match(readme, /Chrome Web Store/i);
+  assert.match(readme, /Firefox/i);
+  assert.match(readme, /browse status --json/);
+  assert.match(readme, /browse serve/);
+  assert.match(readme, /browse pair/);
+  assert.match(readme, /Smart App Control/i);
+});
+
+test("README documents Node 22, build steps, and the OpenCode server config", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /Node(?:\.js)?\s*(?:>=|≥|\+)?\s*22/i);
+  assert.match(readme, /npm ci/);
+  assert.match(readme, /npm run build/);
+  assert.match(readme, /npm test/);
+  assert.match(readme, /mcp\.servers\.polymind/);
+  assert.match(readme, /"mcp":\s*{\s*"servers":\s*{\s*"polymind":/s);
+  assert.match(readme, /"type":\s*"local"/);
+  assert.match(readme, /"command":\s*\[\s*"<[^"]+>",\s*"<[^"]+>[^"]*"\s*\]/s);
+  assert.match(readme, /"cwd":\s*"<[^"]+>"/);
+  assert.match(readme, /"pool":\s*true/);
+  assert.match(readme, /"startup":\s*30000/);
+  assert.match(readme, /"catalog":\s*30000/);
+  assert.match(readme, /"execution":\s*660000/);
+  assert.match(readme, /POLYMIND_BROWSE_BIN/);
+  assert.match(readme, /POLYMIND_OPENCODE_BIN/);
+});
+
+test("README lists every tool, state locations, and honest platform status", async () => {
+  const readme = await readRepoFile("README.md");
+  for (const tool of ["list_chatbots", "open_chatbot", "ask_chatbot", "ask_panel"]) {
+    assert.ok(readme.includes(tool), `README must mention ${tool}`);
+  }
+  assert.match(readme, /new_chat/);
+  assert.match(readme, /state directory/i);
+  assert.match(readme, /POLYMIND_STATE_DIR/);
+  assert.match(readme, /LOCALAPPDATA/);
+  assert.match(readme, /Application Support\/PolyMind/);
+  assert.match(readme, /\.local\/state\/polymind/);
+  assert.match(readme, /XDG_STATE_HOME/);
+  assert.match(readme, /POLYMIND_PROJECT/);
+  assert.match(readme, /locks/);
+  assert.match(readme, /only been tested on Windows/i);
+  assert.match(readme, /not verified with the real (chatbot )?(sites|websites)/i);
+  assert.match(readme, /2026-12-22/);
+  assert.match(readme, /CI/);
+  assert.match(readme, /MIT/);
+});
+
+test("CI workflow tests Node 22 and 24 on Linux, Windows, and macOS", async () => {
+  const ci = await readRepoFile(".github/workflows/ci.yml");
+  assert.match(ci, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
+  assert.match(ci, /os:\s*\[.*ubuntu-latest.*windows-latest.*macos-latest.*\]/);
+  assert.match(ci, /node:\s*\[.*22.*24.*\]/);
+  assert.match(ci, /actions\/checkout@/);
+  assert.match(ci, /actions\/setup-node@/);
+  assert.match(ci, /cache:\s*['"]?npm['"]?/);
+  assert.match(ci, /run:\s*npm ci/);
+  assert.match(ci, /run:\s*npm test/);
+  assert.match(ci, /run:\s*npm run build/);
+  assert.match(ci, /push:/);
+  assert.match(ci, /pull_request:/);
+});
+
+test("repository contains no personal or hardcoded user-home paths", async () => {
+  const files = await listRepoFiles(repoRoot);
+  const windowsUserHome = new RegExp("C:" + "[\\\\/]+Users[\\\\/]", "i");
+  const posixUserHome = /\/(?:home|Users)\/[A-Za-z0-9._-]+/;
+
+  for (const file of files) {
+    const relative = path.relative(repoRoot, file).split(path.sep).join("/");
+    if (relative === "package-lock.json") continue;
+    if (relative === "LICENSE") continue;
+    const text = await fs.readFile(file, "utf8");
+    assert.doesNotMatch(
+      text,
+      windowsUserHome,
+      `${relative} must not contain a Windows user-home path`,
+    );
+  }
+
+  const strictFiles = [
+    "README.md",
+    ".github/workflows/ci.yml",
+    "package.json",
+    "tsconfig.json",
+    "src/adapters.ts",
+    "src/browse.ts",
+    "src/chatbots.ts",
+    "src/index.ts",
+    "src/locks.ts",
+    "src/opencode.ts",
+    "src/process.ts",
+    "src/server.ts",
+    "src/state.ts",
+    "test/helpers.ts",
+    "test/server.test.ts",
+    "test/fake-browse.mjs",
+    "test/fake-opencode.mjs",
+    "test/repo.test.ts",
+  ];
+  for (const relative of strictFiles) {
+    const text = await readRepoFile(relative);
+    assert.doesNotMatch(
+      text,
+      posixUserHome,
+      `${relative} must not contain a hardcoded POSIX user-home path`,
+    );
+  }
+});
+
+test("LICENSE is MIT and .gitignore excludes build and dependency output", async () => {
+  const license = await readRepoFile("LICENSE");
+  assert.match(license, /^MIT License/m);
+  assert.match(license, /Copyright \(c\) 2026 PolyMind contributors/);
+  const gitignore = await readRepoFile(".gitignore");
+  for (const entry of ["node_modules/", "dist/", "coverage/", ".env", ".DS_Store", "Thumbs.db"]) {
+    assert.ok(gitignore.includes(entry), `.gitignore must include ${entry}`);
+  }
+});
