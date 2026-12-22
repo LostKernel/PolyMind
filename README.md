@@ -195,10 +195,11 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 
 ## Platform status
 
-- **Live use with the real chatbot websites has only been tested on Windows (2026-12-22)**, using `browse` with a Chromium-family browser. This is the only platform where real-site behavior is claimed.
+- **Live use with the real chatbot websites has only been tested on Windows (2026-12-22)**, using `browse` with Opera. This is the only platform where real-site behavior is claimed.
+- **What was live-tested through the built MCP server on 2026-12-22:** `list_chatbots`; `open_chatbot` for Claude; `ask_chatbot` new-chat and follow-up round-trips on Claude, ChatGPT, and Gemini; `ask_panel` across all three; and automatic new-chat creation when the project key changed. Login handoff, verification-challenge, and rate-limit paths are covered by the automated test suite with fake inputs rather than live prompts, so they have not been exercised against the real sites.
 - **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live Claude, ChatGPT, or Gemini session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
 - **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-latest` with Node.js 22 and 24 (see `.github/workflows/ci.yml`).
-- Web chat UIs change frequently. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
+- Web chat UIs change frequently. The Claude, ChatGPT, and Gemini selectors were calibrated against the live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
 
 ## Troubleshooting
 
@@ -211,6 +212,7 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 | `busy` | Another request for the same chatbot is running or its previous reply is still streaming. Wait for it to finish, or start a fresh chat with `new_chat: true` if appropriate. |
 | `timeout` or `error` after a prompt was sent | The prompt was sent once and PolyMind will not resend it automatically. The conversation URL is saved. Call `open_chatbot` or check the browser tab, and use `new_chat: false` only if you really want to continue that thread. |
 | Reply never appears / selectors fail | The site UI may have changed or the page may still be loading. Check the tab with `open_chatbot`, then update the site adapter in `src/adapters.ts` and run the tests. |
+| A new Gemini chat is slow (about 30 s) | `browse navigate --waitUntil settle` can wait out its 30-second settle window on Gemini's home page before the prompt is sent. The request still completes; allow enough `timeout_seconds` for new Gemini chats. |
 | `browse.exe` blocked on Windows | Smart App Control may block the unsigned `browse` binary. Resolve it with `browse`'s own guidance or use a machine without Smart App Control enforced. |
 | OpenCode does not show the tools | Confirm `npm run build` created `dist/index.js`, the paths in your OpenCode config are absolute and correct for your machine, and the `polymind` entry is inside `mcp.servers`. |
 

@@ -157,16 +157,43 @@ test("Claude config uses the live-verified selectors and streaming attribute", (
   assert.equal(config.assistantText, ".standard-markdown");
 });
 
-test("ChatGPT and Gemini configs carry the planned provisional selectors", () => {
+test("ChatGPT and Gemini configs use the live-calibrated selectors", () => {
   const chatgpt = extractConfig(buildProbeScript("chatgpt"));
-  assert.equal(chatgpt.composer, "#prompt-textarea");
-  assert.equal(chatgpt.send, '[data-testid="send-button"]');
-  assert.equal(chatgpt.assistant, '[data-message-author-role="assistant"]');
+  assert.equal(chatgpt.composer, '#prompt-textarea, div.ProseMirror[contenteditable="true"]');
+  assert.match(String(chatgpt.send), /button\[aria-label="Send"\]/);
+  assert.match(String(chatgpt.send), /data-testid="send-button"/);
+  assert.match(String(chatgpt.assistant), /\[data-chatgpt-assistant-response\]/);
+  assert.match(String(chatgpt.assistant), /data-message-author-role="assistant"/);
+  assert.match(String(chatgpt.assistantText), /data-markdown-text-style="assistant-message"/);
+  assert.match(String(chatgpt.assistantText), /\.markdown/);
+  assert.ok((chatgpt.stopSelectors as string[]).some((s) => s.includes("Stop")));
+  assert.equal(chatgpt.fallbackToMessageText, false);
 
   const gemini = extractConfig(buildProbeScript("gemini"));
   assert.equal(gemini.composer, 'rich-textarea [contenteditable="true"]');
   assert.equal(gemini.send, 'button[aria-label*="Send"]');
   assert.equal(gemini.assistant, "model-response");
+  assert.equal(gemini.assistantText, "message-content");
+  assert.ok((gemini.stopSelectors as string[]).some((s) => s.includes("Stop")));
+  assert.equal(gemini.fallbackToMessageText, false);
+});
+
+test("assistant extraction never falls back to wrapper chrome", () => {
+  for (const id of CHATBOT_IDS) {
+    const config = extractConfig(buildProbeScript(id));
+    assert.ok(
+      typeof config.assistantText === "string" && config.assistantText.length > 0,
+      `${id} must define assistantText`,
+    );
+    assert.equal(config.fallbackToMessageText, false, `${id} must not fall back to wrapper text`);
+  }
+});
+
+test("probe scripts wait briefly for the composer before evaluating the page", async () => {
+  for (const id of CHATBOT_IDS) {
+    const probe = buildProbeScript(id);
+    assert.match(probe, /page\.locator\(CONFIG\.composer\)\.first\(\)\.waitFor\(/);
+  }
 });
 
 test("probe and poll scripts execute through page.evaluate with the site config", async () => {
@@ -178,7 +205,17 @@ test("probe and poll scripts execute through page.evaluate with the site config"
       title: "Example",
       streaming: false,
     };
+    let waitedForComposer = false;
     const probePage = {
+      locator: (selector: string) => ({
+        first: () => ({
+          waitFor: async (opts: { state?: string; timeout?: number }) => {
+            assert.ok(selector.length > 0);
+            assert.equal(opts.state, "visible");
+            waitedForComposer = true;
+          },
+        }),
+      }),
       evaluate: async (fn: unknown, arg: unknown) => {
         assert.equal(typeof fn, "function");
         seenConfig = arg as Record<string, unknown>;
@@ -188,6 +225,7 @@ test("probe and poll scripts execute through page.evaluate with the site config"
     const probe = await runGeneratedScript(buildProbeScript(id), probePage);
     assert.deepEqual(probe, probeStub);
     assert.equal(seenConfig?.id, id);
+    assert.equal(waitedForComposer, true);
 
     const pollStub: PollSnapshot = {
       url: "https://example.test/",

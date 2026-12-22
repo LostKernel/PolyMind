@@ -75,6 +75,15 @@ const COMMON_RATE_LIMIT =
 const COMMON_ERROR_TEXT =
   "something went wrong|unable to complete|error generating|an error occurred|failed to respond|network error|there was an error";
 
+// Site-specific selectors live here so they are easy to update when a web UI changes.
+// - Claude: live-verified 2026-12-22 in the setup spike (composer, send, assistant, streaming attr, markdown).
+// - ChatGPT: live-calibrated 2026-12-22 against the current web UI, which uses a ProseMirror
+//   composer instead of #prompt-textarea, a button[aria-label="Send"] send control, a
+//   [data-chatgpt-assistant-response] wrapper with [data-markdown-text-style="assistant-message"]
+//   content, and a button[aria-label="Stop"] streaming control. Legacy selectors are kept in
+//   the comma lists for older UI variants.
+// - Gemini: live-calibrated 2026-12-22 (rich-textarea contenteditable composer, "Send message"
+//   button, model-response + message-content answer, stop button while streaming).
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -105,11 +114,12 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     name: "ChatGPT",
     homeUrl: "https://chatgpt.com/",
     conversationPath: "^/c/[^/]+/?$",
-    composer: "#prompt-textarea",
-    send: '[data-testid="send-button"]',
-    assistant: '[data-message-author-role="assistant"]',
-    assistantText: ".markdown",
-    fallbackToMessageText: true,
+    composer: '#prompt-textarea, div.ProseMirror[contenteditable="true"]',
+    send: 'button[aria-label="Send"], button[data-testid="send-button"]',
+    assistant:
+      '[data-chatgpt-assistant-response], [data-message-author-role="assistant"]',
+    assistantText: '[data-markdown-text-style="assistant-message"], .markdown',
+    fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
     challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
@@ -138,7 +148,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'button[aria-label*="Send"]',
     assistant: "model-response",
     assistantText: "message-content",
-    fallbackToMessageText: true,
+    fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[aria-label*="Stop response" i]'],
     challengeSelectors: [...COMMON_CHALLENGE_SELECTORS, "form#captcha-form"],
@@ -249,6 +259,7 @@ export function buildProbeScript(chatbot: ChatbotId): string {
   const config = SITE_CONFIGS[chatbot];
   return `/* POLYMIND_PROBE */
 const CONFIG = ${jsonLiteral(config)};
+try { await page.locator(CONFIG.composer).first().waitFor({ state: "visible", timeout: 4000 }); } catch (e) {}
 return await page.evaluate((cfg) => {
 ${DOM_HELPERS}
   const composerPresent = hasComposer(cfg);
