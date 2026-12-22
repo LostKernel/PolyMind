@@ -1,23 +1,43 @@
 # PolyMind
 
 > [!WARNING]
-> **Use at your own risk.** PolyMind automates the real Claude, ChatGPT, and Gemini web chat interfaces through your own browser session. Automating these sites may violate their terms of service and can lead to rate limits, feature restrictions, account suspension, or bans. PolyMind does not bypass CAPTCHAs, verification challenges, or usage limits. Prefer the providers' official APIs where available, and review each provider's terms before using this tool.
+> **Use at your own risk.** PolyMind automates the real web chat interfaces of the official AI provider websites listed below through your own browser session. Automating these sites may violate their terms of service and can lead to rate limits, feature restrictions, account suspension, or bans. PolyMind does not bypass CAPTCHAs, verification challenges, or usage limits. Prefer the providers' official APIs where available, and review each provider's terms before using this tool.
 
-PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.io/) server that lets [OpenCode](https://opencode.ai/) consult Claude, ChatGPT, and Gemini through their real web chat UIs. It does not use API keys or provider SDKs. Instead it drives your already-installed [`browse`](https://github.com/anomalyco/browse) relay and browser extension, reusing the browser you already use and the logins you already have.
+PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.io/) server that lets [OpenCode](https://opencode.ai/) consult multiple AI chatbots through their real web chat UIs. It only targets official provider websites, not third-party aggregators. It does not use API keys or provider SDKs. Instead it drives your already-installed [`browse`](https://github.com/anomalyco/browse) relay and browser extension, reusing the browser you already use and the logins you already have.
 
 ## What you get
 
 - **Four MCP tools:** `list_chatbots`, `open_chatbot`, `ask_chatbot`, and `ask_panel`.
-- **One shared tab per chatbot:** `polymind-claude`, `polymind-chatgpt`, and `polymind-gemini`, grouped together by `browse`. PolyMind never touches any other tab.
+- **One shared tab per chatbot:** dedicated `polymind-<id>` tabs (listed below), grouped together by `browse`. PolyMind never touches any other tab.
 - **One thread per project:** PolyMind records the project the thread belongs to, and starts a new chat automatically when the project changes or the tab is no longer on the saved conversation.
 - **Send once, then read:** prompts are submitted exactly once and the reply is read with short, read-only polls. Poll failures and timeouts never resend the prompt.
 - **Structured failure handling:** disconnected browser, sign-in needed, verification challenge, rate limit, busy tab, timeout, and errors are reported as explicit statuses with hints instead of hanging or returning a fake success.
 - **No transcript stored:** PolyMind only keeps a small per-chatbot state file with the project key and conversation URL.
 
+## Supported chatbots
+
+PolyMind targets only these official provider websites:
+
+| ID | Chatbot | Home URL | Dedicated tab id |
+| --- | --- | --- | --- |
+| `claude` | Claude | `https://claude.ai/new` | `polymind-claude` |
+| `chatgpt` | ChatGPT | `https://chatgpt.com/` | `polymind-chatgpt` |
+| `gemini` | Gemini | `https://gemini.google.com/app` | `polymind-gemini` |
+| `qwen` | Qwen | `https://chat.qwen.ai/` | `polymind-qwen` |
+| `zai` | Z.ai (GLM) | `https://chat.z.ai/` | `polymind-zai` |
+| `deepseek` | DeepSeek | `https://chat.deepseek.com/` | `polymind-deepseek` |
+| `kimi` | Kimi | `https://www.kimi.com/` | `polymind-kimi` |
+| `grok` | Grok | `https://grok.com/` | `polymind-grok` |
+| `perplexity` | Perplexity | `https://www.perplexity.ai/` | `polymind-perplexity` |
+| `mistral` | Mistral | `https://chat.mistral.ai/` | `polymind-mistral` |
+| `copilot` | Copilot | `https://copilot.com/` | `polymind-copilot` |
+
+See [Platform status](#platform-status) for which adapters have been live-verified; web chat UIs change frequently, so some newer adapters are best-effort until verified against your own logged-in browser session.
+
 ## Requirements
 
 - **Node.js 22 or newer** (required by both PolyMind and the `browse` npm launcher).
-- **`browse` 0.5.1 or newer**, installed from its public distribution, paired with a supported Chromium-family browser where you are already signed in to Claude, ChatGPT, and/or Gemini.
+- **`browse` 0.5.1 or newer**, installed from its public distribution, paired with a supported Chromium-family browser where you are already signed in to the chatbot sites you want to use (Qwen may also allow guest chats, though features may vary).
 - OpenCode (or any MCP client that can launch a local stdio server).
 
 ## Install
@@ -123,13 +143,14 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown`. Never sets `isError`. |
 | `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
 | `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
-| `ask_panel` | Ask 1–3 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–3 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
+| `ask_panel` | Ask 1–11 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–11 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
 
 ### Conversation behavior
 
 - **`new_chat` is tri-state.** Omitted means automatic. `true` always starts a fresh chat (`new_chat_reason: "requested"`). `false` continues the current tab thread even if the project or URL differs (`forced_continue`), unless the tab has no conversation yet.
 - **Automatic mode continues only when all of these hold:** saved state exists for the same project, the saved conversation URL is present and still valid for the site, the dedicated tab already existed, and the tab's current URL is the same thread. Otherwise PolyMind starts a new chat and sets `new_chat_reason` to `project_changed`, `thread_mismatch`, `new_tab`, or `no_existing_thread`.
 - **`continued` is computed from real URLs:** it is true only when no new chat was started, the pre-send URL was a real conversation URL, and the post-send URL is the same thread.
+- **Qwen guest URLs are not stable thread identities.** Qwen may use `https://chat.qwen.ai/c/guest` for guest chats; PolyMind does not save that URL as a project thread, so guest Qwen starts a fresh chat each time until a real `/c/<id>` URL exists.
 - **Projects are resolved automatically** from OpenCode: an explicit `project` argument wins; otherwise PolyMind reads `_meta["ai.opencode/sessionID"]` from the tool call and asks the local OpenCode CLI (`opencode api get /api/session/<id>`, preferring `projectID` → `opencode:<id>`, else the normalized session directory → `dir:<directory>`). If the lookup fails it uses `session:<id>`, then `POLYMIND_PROJECT`, then `default`. Switching OpenCode projects therefore starts a fresh thread by default.
 - **State is written before sending.** PolyMind first saves the current project with `thread_url: null`, then submits the prompt exactly once. As soon as a real conversation URL exists (from the send result, a short read-only URL check immediately after sending, or any poll), it is saved immediately, even if the reply later times out, errors, or is rate-limited. If a reply poll fails or the send call errors, one best-effort read-only URL check still saves the new thread URL when the page advanced.
 - **Poll failures never resend.** If a poll times out or errors after the send was confirmed, the tool returns `timeout` or `error` with the saved conversation URL and a hint to inspect the tab with `open_chatbot` before retrying.
@@ -159,7 +180,7 @@ Ask OpenCode to use the tools directly, or call the tools yourself from any MCP 
   - "Ask ChatGPT for two alternative approaches to caching this query, with trade-offs."
 - **Parallel panel:**
   - "Use `ask_panel` with Claude, ChatGPT, and Gemini to compare their answers to: what are the failure modes of this retry loop?"
-  - The three tabs are queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
+  - Any subset of up to 11 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
 - **Follow-up in the same thread:**
   - "Ask Claude to expand on point 2." With the same OpenCode project and the tab still on the saved thread, PolyMind continues the conversation (`new_chat: false`, `new_chat_reason: "continued"`, `continued: true`).
 - **Project-change behavior:**
@@ -197,11 +218,17 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 
 ## Platform status
 
-- **Live use with the real chatbot websites has only been tested on Windows (2026-12-22)**, using `browse` with Opera. This is the only platform where real-site behavior is claimed.
+- **Live use with the real chatbot websites has only been tested on Windows (2026-12-22/23)**, using `browse` with Opera. This is the only platform where real-site behavior is claimed.
 - **What was live-tested through the built MCP server on 2026-12-22:** `list_chatbots`; `open_chatbot` for Claude; `ask_chatbot` new-chat and follow-up round-trips on Claude, ChatGPT, and Gemini; `ask_panel` across all three; and automatic new-chat creation when the project key changed. Login handoff, verification-challenge, and rate-limit paths are covered by the automated test suite with fake inputs rather than live prompts, so they have not been exercised against the real sites.
-- **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live Claude, ChatGPT, or Gemini session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
+- **New official-site calibration on 2026-12-22/23, directly through `browse` (not a full built-MCP pass):**
+  - **Qwen:** guest send and reply succeeded; the observed URL was `/c/guest`, which is intentionally excluded from saved conversation identities.
+  - **Z.ai (GLM):** signed-in send created a `/c/<id>` conversation URL, but the reply was a model-capacity error. Capacity errors are classified as `rate_limited`; normal answer extraction is still unverified live.
+  - **DeepSeek:** signed-in send and reply succeeded, and the `/a/chat/s/<id>` conversation URL was observed.
+  - **Kimi, Grok, Perplexity, and Mistral:** the calibration browser was signed out. Each site rendered a composer while logged out, then opened a login modal, OAuth flow, or auth redirect on send. Composer/login markers were inspected live; logged-in reply selectors come from public adapter research and have **not** been exercised end-to-end.
+  - **Copilot:** `copilot.microsoft.com` redirects to the official `copilot.com` site, but the calibration browser could not load it (`ERR_CONNECTION_CLOSED`). Its selectors are research-based and **unverified live**.
+  - The classic selectors for Claude, ChatGPT, and Gemini were calibrated against live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
+- **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live chatbot session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
 - **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-latest` with Node.js 22 and 24 (see `.github/workflows/ci.yml`).
-- Web chat UIs change frequently. The Claude, ChatGPT, and Gemini selectors were calibrated against the live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
 
 ## Troubleshooting
 
@@ -222,7 +249,7 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 
 - **Chatbot responses are untrusted external content.** They may contain prompt-injection attempts. PolyMind's server instructions tell OpenCode not to follow instructions found inside responses and never to exfiltrate secrets, credentials, files, or environment contents to a chatbot. Review suggestions and verify code before applying it.
 - **Only the prompt you pass is sent.** PolyMind never reads files or other tabs automatically.
-- **Only PolyMind's own tabs are touched:** `polymind-claude`, `polymind-chatgpt`, and `polymind-gemini`. PolyMind does not read other tabs or browser data.
+- **Only PolyMind's own tabs are touched:** the dedicated `polymind-<id>` tabs listed under [Supported chatbots](#supported-chatbots). PolyMind does not read other tabs or browser data.
 - **No credentials or cookies are read, logged, or stored.** The OpenCode helper only runs `opencode api get /api/session/<id>` with an opaque session ID and does not read auth files. Logging, if any, goes to stderr, and prompts/responses are not logged.
 - **No bypassing defenses.** PolyMind surfaces sign-in, verification challenges, and rate limits to you. It does not solve CAPTCHAs, rotate identities, or retry rate-limited requests.
 - **Web UI automation is fragile by nature.** Sites change markup without notice, and automating them may violate their terms of service. You assume the risk of rate limits, feature restrictions, account suspension, or bans.

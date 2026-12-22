@@ -85,10 +85,25 @@ test("README documents Node 22, build steps, and the OpenCode server config", as
   assert.match(readme, /POLYMIND_OPENCODE_BIN/);
 });
 
-test("README lists every tool, state locations, and honest platform status", async () => {
+test("README lists every tool, chatbot, state locations, and honest platform status", async () => {
   const readme = await readRepoFile("README.md");
   for (const tool of ["list_chatbots", "open_chatbot", "ask_chatbot", "ask_panel"]) {
     assert.ok(readme.includes(tool), `README must mention ${tool}`);
+  }
+  for (const chatbot of [
+    "Claude",
+    "ChatGPT",
+    "Gemini",
+    "Qwen",
+    "Z.ai",
+    "DeepSeek",
+    "Kimi",
+    "Grok",
+    "Perplexity",
+    "Mistral",
+    "Copilot",
+  ]) {
+    assert.ok(readme.includes(chatbot), `README must mention ${chatbot}`);
   }
   assert.match(readme, /new_chat/);
   assert.match(readme, /state directory/i);

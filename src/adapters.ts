@@ -48,6 +48,9 @@ export interface SiteConfig {
   loginUrlPattern: string;
   loginSelectors: string[];
   loginTextPattern: string;
+  // Some sites render a composer while signed out and only open a login modal
+  // or redirect on send. When true, login markers win even if a composer exists.
+  loginOverridesComposer: boolean;
   errorSelectors: string[];
   rateLimitPatterns: string;
   errorPatterns: string;
@@ -84,6 +87,16 @@ const COMMON_ERROR_TEXT =
 //   the comma lists for older UI variants.
 // - Gemini: live-calibrated 2026-12-22 (rich-textarea contenteditable composer, "Send message"
 //   button, model-response + message-content answer, stop button while streaming).
+// - Qwen: live-calibrated 2026-12-22 (guest send/reply confirmed; guest URLs are not stable
+//   thread identities, so only /c/<id> counts as a conversation).
+// - Z.ai/GLM: live-calibrated 2026-12-22 (signed-in send and conversation URL confirmed;
+//   the observed reply was a model-capacity error, so normal answer extraction is unverified).
+// - DeepSeek: live-calibrated 2026-12-22 (signed-in send/reply and conversation URL confirmed).
+// - Kimi, Grok, Perplexity, Mistral: live login-gated 2026-12-22; logged-out composers and
+//   login markers were inspected, while logged-in answer selectors are research-based and
+//   have not been exercised end-to-end.
+// - Copilot: official copilot.microsoft.com redirects to copilot.com; selectors are
+//   research-based because the calibration browser could not reach the site (unverified live).
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -103,6 +116,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     loginSelectors: ['input[type="email"]', 'input[name="email"]', 'input[type="password"]'],
     loginTextPattern:
       "sign in to claude|log in to claude|continue with google|continue with email|enter your email",
+    loginOverridesComposer: false,
     errorSelectors: [...COMMON_ERROR_SELECTORS],
     rateLimitPatterns: COMMON_RATE_LIMIT,
     errorPatterns: COMMON_ERROR_TEXT,
@@ -133,6 +147,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     ],
     loginTextPattern:
       "log in to chatgpt|sign in to chatgpt|welcome back|create an account|continue with google|log in|sign up",
+    loginOverridesComposer: false,
     errorSelectors: [...COMMON_ERROR_SELECTORS, ".text-token-text-error"],
     rateLimitPatterns: `${COMMON_RATE_LIMIT}|upgrade to plus`,
     errorPatterns: COMMON_ERROR_TEXT,
@@ -157,9 +172,266 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     loginSelectors: ['input[type="email"]', 'input[type="password"]'],
     loginTextPattern:
       "sign in to gemini|choose an account|use your google account|welcome to gemini|sign in to continue",
+    loginOverridesComposer: false,
     errorSelectors: [...COMMON_ERROR_SELECTORS, "error-banner"],
     rateLimitPatterns: COMMON_RATE_LIMIT,
     errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  qwen: {
+    id: "qwen",
+    name: "Qwen",
+    homeUrl: "https://chat.qwen.ai/",
+    conversationPath: "^/c/(?!guest/?$)[^/]+/?$",
+    composer: "textarea.message-input-textarea",
+    send: 'button[aria-label="Send"], button.send-button',
+    assistant: ".qwen-chat-message-assistant",
+    assistantText: ".custom-qwen-markdown",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['button[aria-label="Stop"]', 'button[aria-label*="Stop" i]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "chat\\.qwen\\.ai/(?:auth|login|signin)",
+    loginSelectors: ['input[type="email"]', 'input[type="password"]'],
+    loginTextPattern:
+      "sign in to qwen|log in to qwen|continue with google|welcome back|sign in|log in",
+    loginOverridesComposer: false,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  zai: {
+    id: "zai",
+    name: "Z.ai",
+    homeUrl: "https://chat.z.ai/",
+    conversationPath: "^/c/[^/]+/?$",
+    composer: "textarea#chat-input",
+    send: '#send-message-button, button[aria-label="Send Message"]',
+    assistant: ".chat-assistant",
+    assistantText: "#response-content-container .markdown-prose",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['button[aria-label="Stop"]', 'button[aria-label*="Stop" i]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "chat\\.z\\.ai/(?:login|signin|auth)",
+    loginSelectors: ['input[type="email"]', 'input[type="password"]'],
+    loginTextPattern: "sign in to z\\.ai|log in to z\\.ai|continue with google|sign in|log in",
+    loginOverridesComposer: false,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: `${COMMON_RATE_LIMIT}|model is currently at capacity|currently at capacity`,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    homeUrl: "https://chat.deepseek.com/",
+    conversationPath: "^/a/chat/s/[^/]+/?$",
+    composer: 'textarea[placeholder="Message DeepSeek"], textarea#chat-input',
+    send: '[role="button"].ds-button--primary.ds-button--circle',
+    assistant: ".ds-message:has(.ds-markdown)",
+    assistantText: ".ds-markdown.ds-assistant-message-main-content",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: [
+      '[role="button"]:has(svg path[d^="M2 4.88"])',
+      'button:has(svg path[d^="M2 4.88"])',
+      'svg path[d^="M2 4.88"]',
+      'button[aria-label*="Stop" i]',
+    ],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "chat\\.deepseek\\.com/(?:sign_in|signin|login|sign-up)",
+    loginSelectors: [
+      'a[href*="/sign_in"]',
+      '[class*="ds-sign-up-form"]',
+      'input[type="email"]',
+      'input[type="password"]',
+      'input[type="tel"]',
+    ],
+    loginTextPattern:
+      "log in to deepseek|sign in to deepseek|welcome back|continue with google|sign in|log in|sign up|登录|注册",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: `${COMMON_ERROR_TEXT}|server is busy|server busy|service is busy|服务器繁忙`,
+    fillSettleMs: 300,
+    afterSendMs: 900,
+  },
+  kimi: {
+    id: "kimi",
+    name: "Kimi",
+    homeUrl: "https://www.kimi.com/",
+    conversationPath: "^/chat/[^/]+/?$",
+    composer:
+      '.chat-input-editor[data-lexical-editor="true"], [data-lexical-editor="true"][contenteditable="true"]',
+    send: 'div.send-button-container:has(svg[name="Send"]), div.send-button-container',
+    assistant: ".chat-content-item-assistant",
+    assistantText:
+      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box > .markdown-container > .markdown",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: [
+      ".send-button-container.stop",
+      'div.send-button-container:has(svg[name="stop"])',
+      'div.send-button-container:has(svg[name="Stop"])',
+      'svg[name="stop"]',
+      'svg[name="Stop"]',
+    ],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "kimi\\.(?:com|ai)/(?:login|signin|sign-in|auth)",
+    loginSelectors: [
+      ".login-button",
+      ".next-sidebar-history-list__login",
+      'input[type="email"]',
+      'input[type="password"]',
+    ],
+    loginTextPattern:
+      "log in to kimi|sign in to kimi|wechat qr login|sign in|log in|sign up",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  grok: {
+    id: "grok",
+    name: "Grok",
+    homeUrl: "https://grok.com/",
+    conversationPath: "^/c/[^/]+/?$",
+    composer:
+      'div.tiptap.ProseMirror[contenteditable="true"], .ProseMirror[contenteditable="true"]',
+    send: 'button[data-testid="chat-submit"]',
+    assistant: '[data-testid="assistant-message"]',
+    assistantText: '[data-response-markdown="true"], .response-content-markdown',
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['button[aria-label*="Stop" i]', 'button[aria-label*="停止"]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern:
+      "(accounts\\.google\\.com|accounts\\.x\\.ai|grok\\.com/(?:sign-in|signin|login|signup))",
+    loginSelectors: [
+      'a[href*="sign-in"]',
+      'a[href*="login"]',
+      'button[data-testid*="signin"]',
+      'input[type="email"]',
+    ],
+    loginTextPattern: "sign in to grok|log in to grok|sign in|log in|sign up",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  perplexity: {
+    id: "perplexity",
+    name: "Perplexity",
+    homeUrl: "https://www.perplexity.ai/",
+    conversationPath: "^/search/(?!new(?:/|$))[^/]+/?$",
+    composer:
+      '[data-lexical-editor="true"], div[contenteditable="true"][role="textbox"]',
+    send: 'button[aria-label="Submit"]',
+    assistant: '.prose[data-renderer="lm"]',
+    assistantText: '.prose[data-renderer="lm"]',
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['button[aria-label*="Stop" i]', 'button[data-testid="stop-button"]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "perplexity\\.ai/(?:login|signin|sign-in|auth)",
+    loginSelectors: [
+      '[data-testid="login-modal"]',
+      'input[type="email"]',
+      'input[type="password"]',
+    ],
+    loginTextPattern:
+      "login or sign up for free|sign in to perplexity|log in to perplexity|continue with google|continue with email|single sign-on|sign in",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  mistral: {
+    id: "mistral",
+    name: "Mistral",
+    homeUrl: "https://chat.mistral.ai/",
+    conversationPath: "^/(?:chat|work)/[^/]+/?$",
+    composer:
+      'div.ProseMirror[contenteditable="true"], #chat-input, textarea[name="message.text"]',
+    send: 'button[aria-label="Send"]',
+    assistant:
+      '[data-message-author-role="assistant"], [data-testid="assistant-message"]',
+    assistantText:
+      '[data-message-part-type="answer"], [data-testid="assistant-message"]',
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['[data-testid="stop-generation"]', 'button[aria-label*="Stop" i]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern:
+      "(auth\\.mistral\\.ai|chat\\.mistral\\.ai/(?:login|signin|sign-in))",
+    loginSelectors: [
+      'a[href*="auth.mistral.ai"]',
+      'a[href*="/login"]',
+      'input[type="email"]',
+      'input[type="password"]',
+    ],
+    loginTextPattern: "sign in to mistral|log in to mistral|sign in|log in|sign up",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 500,
+    afterSendMs: 800,
+  },
+  copilot: {
+    id: "copilot",
+    name: "Copilot",
+    homeUrl: "https://copilot.com/",
+    conversationPath: "^/(?:chat/conversation|chats)/[^/]+/?$",
+    composer:
+      '#m365-chat-editor-target-element[contenteditable="true"][role="textbox"], [data-testid="composer-input"], textarea[placeholder*="Ask"], textarea[aria-label*="Ask"], textarea[aria-label*="Message"], textarea#userInput, [contenteditable="true"][role="textbox"]',
+    send:
+      'button[data-testid="submit-button"], button[aria-label="Submit"], button[aria-label="Send message"], button[aria-label="Send"], button[aria-label="Submit message"], button[title="Submit"]',
+    assistant:
+      '[data-testid="markdown-reply"], [data-content="ai-message"], [data-testid="ai-message-body"]',
+    assistantText:
+      '[data-testid="markdown-reply"], [data-content="ai-message"], [data-testid="ai-message-body"]',
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: [
+      'button[data-testid="stop-button"]',
+      'button[aria-label="Stop response"]',
+      'button[aria-label="Stop generating"]',
+      'button[aria-label*="Stop" i]',
+    ],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS, "form#captcha-form"],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern:
+      "(login\\.live\\.com|login\\.microsoftonline\\.com|accounts\\.google\\.com|copilot\\.com/login|copilot\\.microsoft\\.com/login)",
+    loginSelectors: [
+      '[data-testid="sidebar-guest-sign-in-button"]',
+      '[data-testid="sign-in-exp-landing-header-button"]',
+      '[data-testid="anonymous-block-page-title"]',
+      'input[type="email"]',
+    ],
+    loginTextPattern: "sign in to copilot|sign in with microsoft|sign in|log in",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: `${COMMON_RATE_LIMIT}|daily limit`,
+    errorPatterns: `${COMMON_ERROR_TEXT}|unable to respond`,
     fillSettleMs: 300,
     afterSendMs: 800,
   },
@@ -202,7 +474,7 @@ const DOM_HELPERS = `
     return nodes.some(visible);
   };
   const isLogin = (cfg, composerPresent) => {
-    if (composerPresent) return false;
+    if (composerPresent && !cfg.loginOverridesComposer) return false;
     let urlHit = false;
     try { urlHit = new RegExp(cfg.loginUrlPattern, "i").test(location.href); } catch (e) { urlHit = false; }
     return urlHit || anyVisible(cfg.loginSelectors) || textMatches(cfg.loginTextPattern);
@@ -213,8 +485,14 @@ const DOM_HELPERS = `
   const extractAssistantText = (cfg, message) => {
     if (!message) return "";
     if (cfg.assistantText) {
+      let selfMatches = false;
+      try { selfMatches = typeof message.matches === "function" && message.matches(cfg.assistantText); } catch (e) { selfMatches = false; }
       let blocks = [];
-      try { blocks = Array.from(message.querySelectorAll(cfg.assistantText)); } catch (e) { blocks = []; }
+      if (selfMatches) {
+        blocks = [message];
+      } else {
+        try { blocks = Array.from(message.querySelectorAll(cfg.assistantText)); } catch (e) { blocks = []; }
+      }
       const parts = blocks.map((el) => (el.innerText || "").trim()).filter(Boolean);
       if (parts.length > 0) return parts.join("\\n\\n");
       if (!cfg.fallbackToMessageText) return "";
@@ -273,11 +551,11 @@ ${DOM_HELPERS}
   if (challenge) {
     state = "bot_challenge";
     detail = "Bot challenge detected";
-  } else if (composerPresent) {
-    state = "ready";
   } else if (login) {
     state = "login_required";
     detail = "Sign in required";
+  } else if (composerPresent) {
+    state = "ready";
   } else {
     state = "login_required";
     detail = "Composer not found; sign in or check the page";

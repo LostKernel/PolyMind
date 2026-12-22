@@ -1,7 +1,7 @@
 {
   "name": "polymind",
   "version": "0.1.0",
-  "description": "Local stdio MCP server that consults Claude, ChatGPT, and Gemini through their web UIs via browse.",
+  "description": "Local stdio MCP server that consults official AI chatbot websites through their web UIs via browse.",
   "type": "module",
   "license": "MIT",
   "private": true,

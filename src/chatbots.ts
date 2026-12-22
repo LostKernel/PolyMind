@@ -1,6 +1,18 @@
-export type ChatbotId = "claude" | "chatgpt" | "gemini";
+export const CHATBOT_IDS = [
+  "claude",
+  "chatgpt",
+  "gemini",
+  "qwen",
+  "zai",
+  "deepseek",
+  "kimi",
+  "grok",
+  "perplexity",
+  "mistral",
+  "copilot",
+] as const;
 
-export const CHATBOT_IDS: readonly ChatbotId[] = ["claude", "chatgpt", "gemini"] as const;
+export type ChatbotId = (typeof CHATBOT_IDS)[number];
 
 export interface ChatbotSpec {
   id: ChatbotId;
@@ -32,12 +44,76 @@ export const CHATBOTS: Record<ChatbotId, ChatbotSpec> = {
     tabId: "polymind-gemini",
     conversationPath: /^\/app\/[^/]+\/?$/,
   },
+  qwen: {
+    id: "qwen",
+    name: "Qwen",
+    homeUrl: "https://chat.qwen.ai/",
+    tabId: "polymind-qwen",
+    conversationPath: /^\/c\/(?!guest\/?$)[^/]+\/?$/,
+  },
+  zai: {
+    id: "zai",
+    name: "Z.ai",
+    homeUrl: "https://chat.z.ai/",
+    tabId: "polymind-zai",
+    conversationPath: /^\/c\/[^/]+\/?$/,
+  },
+  deepseek: {
+    id: "deepseek",
+    name: "DeepSeek",
+    homeUrl: "https://chat.deepseek.com/",
+    tabId: "polymind-deepseek",
+    conversationPath: /^\/a\/chat\/s\/[^/]+\/?$/,
+  },
+  kimi: {
+    id: "kimi",
+    name: "Kimi",
+    homeUrl: "https://www.kimi.com/",
+    tabId: "polymind-kimi",
+    conversationPath: /^\/chat\/[^/]+\/?$/,
+  },
+  grok: {
+    id: "grok",
+    name: "Grok",
+    homeUrl: "https://grok.com/",
+    tabId: "polymind-grok",
+    conversationPath: /^\/c\/[^/]+\/?$/,
+  },
+  perplexity: {
+    id: "perplexity",
+    name: "Perplexity",
+    homeUrl: "https://www.perplexity.ai/",
+    tabId: "polymind-perplexity",
+    conversationPath: /^\/search\/(?!new(?:\/|$))[^/]+\/?$/,
+  },
+  mistral: {
+    id: "mistral",
+    name: "Mistral",
+    homeUrl: "https://chat.mistral.ai/",
+    tabId: "polymind-mistral",
+    conversationPath: /^\/(?:chat|work)\/[^/]+\/?$/,
+  },
+  copilot: {
+    id: "copilot",
+    name: "Copilot",
+    homeUrl: "https://copilot.com/",
+    tabId: "polymind-copilot",
+    conversationPath: /^\/(?:chat\/conversation|chats)\/[^/]+\/?$/,
+  },
 };
 
 const ORIGINS: Record<ChatbotId, string> = {
   claude: "https://claude.ai",
   chatgpt: "https://chatgpt.com",
   gemini: "https://gemini.google.com",
+  qwen: "https://chat.qwen.ai",
+  zai: "https://chat.z.ai",
+  deepseek: "https://chat.deepseek.com",
+  kimi: "https://www.kimi.com",
+  grok: "https://grok.com",
+  perplexity: "https://www.perplexity.ai",
+  mistral: "https://chat.mistral.ai",
+  copilot: "https://copilot.com",
 };
 
 export function threadIdentity(id: ChatbotId, url: string): string | null {

@@ -9,7 +9,7 @@ import {
   type ProbeResult,
   type SendResult,
 } from "../src/adapters.js";
-import { CHATBOT_IDS, type ChatbotId } from "../src/chatbots.js";
+import { CHATBOT_IDS, CHATBOTS, type ChatbotId } from "../src/chatbots.js";
 
 function extractConfig(script: string): Record<string, unknown> {
   const line = script
@@ -185,6 +185,113 @@ test("ChatGPT and Gemini configs use the live-calibrated selectors", () => {
   assert.equal(gemini.fallbackToMessageText, false);
 });
 
+test("every site config mirrors its registry name and home url", () => {
+  for (const id of CHATBOT_IDS) {
+    const config = extractConfig(buildProbeScript(id));
+    assert.equal(config.name, CHATBOTS[id].name, `${id} name`);
+    assert.equal(config.homeUrl, CHATBOTS[id].homeUrl, `${id} homeUrl`);
+  }
+});
+
+test("login-gated sites treat login markers as authoritative over a visible composer", () => {
+  const gated = new Set<ChatbotId>([
+    "deepseek",
+    "kimi",
+    "grok",
+    "perplexity",
+    "mistral",
+    "copilot",
+  ]);
+  for (const id of CHATBOT_IDS) {
+    const config = extractConfig(buildProbeScript(id));
+    assert.equal(config.loginOverridesComposer, gated.has(id), `${id} loginOverridesComposer`);
+    assert.ok(
+      typeof config.loginUrlPattern === "string" && config.loginUrlPattern.length > 0,
+      `${id} must define loginUrlPattern`,
+    );
+    assert.ok(
+      Array.isArray(config.loginSelectors) && config.loginSelectors.length > 0,
+      `${id} must define loginSelectors`,
+    );
+    assert.ok(
+      typeof config.loginTextPattern === "string" && config.loginTextPattern.length > 0,
+      `${id} must define loginTextPattern`,
+    );
+  }
+});
+
+test("new site configs carry calibrated or researched selectors", () => {
+  const qwen = extractConfig(buildProbeScript("qwen"));
+  assert.match(String(qwen.composer), /textarea\.message-input-textarea/);
+  assert.match(String(qwen.send), /button\[aria-label="Send"\]/);
+  assert.equal(qwen.assistant, ".qwen-chat-message-assistant");
+  assert.equal(qwen.assistantText, ".custom-qwen-markdown");
+  assert.equal(qwen.loginOverridesComposer, false);
+
+  const zai = extractConfig(buildProbeScript("zai"));
+  assert.equal(zai.composer, "textarea#chat-input");
+  assert.match(String(zai.send), /#send-message-button/);
+  assert.equal(zai.assistant, ".chat-assistant");
+  assert.match(String(zai.assistantText), /#response-content-container \.markdown-prose/);
+  assert.match(String(zai.rateLimitPatterns), /currently at capacity/i);
+  assert.equal(zai.loginOverridesComposer, false);
+
+  const deepseek = extractConfig(buildProbeScript("deepseek"));
+  assert.match(String(deepseek.composer), /textarea\[placeholder="Message DeepSeek"\]/);
+  assert.match(String(deepseek.send), /ds-button--primary/);
+  assert.equal(deepseek.assistant, ".ds-message:has(.ds-markdown)");
+  assert.equal(deepseek.assistantText, ".ds-markdown.ds-assistant-message-main-content");
+  assert.ok(
+    (deepseek.stopSelectors as string[]).some((selector) => selector.includes('M2 4.88')),
+  );
+  assert.match(String(deepseek.errorPatterns), /server is busy/i);
+
+  const kimi = extractConfig(buildProbeScript("kimi"));
+  assert.match(String(kimi.composer), /\.chat-input-editor\[data-lexical-editor="true"\]/);
+  assert.match(String(kimi.send), /div\.send-button-container/);
+  assert.equal(kimi.assistant, ".chat-content-item-assistant");
+  assert.match(String(kimi.assistantText), /\.markdown-container > \.markdown/);
+  assert.ok((kimi.stopSelectors as string[]).includes(".send-button-container.stop"));
+  assert.ok((kimi.loginSelectors as string[]).includes(".login-button"));
+
+  const grok = extractConfig(buildProbeScript("grok"));
+  assert.match(String(grok.composer), /ProseMirror\[contenteditable="true"\]/);
+  assert.equal(grok.send, 'button[data-testid="chat-submit"]');
+  assert.equal(grok.assistant, '[data-testid="assistant-message"]');
+  assert.match(String(grok.assistantText), /data-response-markdown="true"/);
+  assert.ok((grok.stopSelectors as string[]).some((selector) => selector.includes("Stop")));
+
+  const perplexity = extractConfig(buildProbeScript("perplexity"));
+  assert.match(String(perplexity.composer), /\[data-lexical-editor="true"\]/);
+  assert.equal(perplexity.send, 'button[aria-label="Submit"]');
+  assert.equal(perplexity.assistant, '.prose[data-renderer="lm"]');
+  assert.equal(perplexity.assistantText, '.prose[data-renderer="lm"]');
+
+  const mistral = extractConfig(buildProbeScript("mistral"));
+  assert.match(String(mistral.composer), /div\.ProseMirror\[contenteditable="true"\]/);
+  assert.equal(mistral.send, 'button[aria-label="Send"]');
+  assert.match(String(mistral.assistant), /data-message-author-role="assistant"/);
+  assert.match(String(mistral.assistantText), /data-message-part-type="answer"/);
+  assert.match(String(mistral.loginUrlPattern), /auth\\\.mistral\\\.ai/);
+
+  const copilot = extractConfig(buildProbeScript("copilot"));
+  assert.match(String(copilot.composer), /m365-chat-editor-target-element/);
+  assert.match(String(copilot.send), /data-testid="submit-button"/);
+  assert.match(String(copilot.assistant), /data-testid="markdown-reply"/);
+  assert.match(String(copilot.assistantText), /data-testid="markdown-reply"/);
+  assert.ok(
+    (copilot.loginSelectors as string[]).includes(
+      '[data-testid="sidebar-guest-sign-in-button"]',
+    ),
+  );
+});
+
+test("assistant extraction can use an answer element directly as the message", () => {
+  const poll = buildPollScript("perplexity");
+  assert.match(poll, /typeof message\.matches === "function"/);
+  assert.match(poll, /blocks = \[message\]/);
+});
+
 test("assistant extraction never falls back to wrapper chrome", () => {
   for (const id of CHATBOT_IDS) {
     const config = extractConfig(buildProbeScript(id));
@@ -260,7 +367,20 @@ test("probe and poll scripts execute through page.evaluate with the site config"
 });
 
 test("ChatbotId union is covered by the adapter table", () => {
-  const ids: ChatbotId[] = ["claude", "chatgpt", "gemini"];
+  const ids: ChatbotId[] = [
+    "claude",
+    "chatgpt",
+    "gemini",
+    "qwen",
+    "zai",
+    "deepseek",
+    "kimi",
+    "grok",
+    "perplexity",
+    "mistral",
+    "copilot",
+  ];
+  assert.deepEqual(ids, [...CHATBOT_IDS]);
   for (const id of ids) {
     assert.equal(extractConfig(buildProbeScript(id)).id, id);
   }

@@ -1,7 +1,18 @@
 # PolyMind — Browser-Backed Multi-AI MCP Server
 
 Date: 2026-12-22
-Status: Approved with revisions (2026-12-22)
+Status: Approved with revisions (2026-12-22); roster expanded (2026-12-22/23)
+
+## Roster expansion (2026-12-22/23)
+
+The registry and MCP schemas were expanded from three to eleven official provider websites:
+`claude`, `chatgpt`, `gemini`, `qwen`, `zai`, `deepseek`, `kimi`, `grok`, `perplexity`,
+`mistral`, and `copilot`. `ask_panel` now accepts 1–11 unique chatbots. Some sites render a
+composer while signed out and only open a login flow on send, so site adapters can mark login
+markers as authoritative even when a composer is visible; guest-capable sites such as Qwen and
+Z.ai leave that override off. Qwen's `/c/guest` URL and Perplexity's `/search/new/...` URLs are
+not treated as stable conversation identities. See `README.md` for the exact live-verification
+status of each adapter; the original three-chatbot design below is retained as historical context.
 
 ## Live spike (completed 2026-12-22)
 

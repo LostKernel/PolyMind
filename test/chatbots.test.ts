@@ -8,14 +8,38 @@ import {
   threadIdentity,
 } from "../src/chatbots.js";
 
-test("registry lists all three chatbots with stable tab ids and home urls", () => {
-  assert.deepEqual(CHATBOT_IDS, ["claude", "chatgpt", "gemini"]);
-  assert.equal(CHATBOTS.claude.tabId, "polymind-claude");
-  assert.equal(CHATBOTS.claude.homeUrl, "https://claude.ai/new");
-  assert.equal(CHATBOTS.chatgpt.tabId, "polymind-chatgpt");
-  assert.equal(CHATBOTS.chatgpt.homeUrl, "https://chatgpt.com/");
-  assert.equal(CHATBOTS.gemini.tabId, "polymind-gemini");
-  assert.equal(CHATBOTS.gemini.homeUrl, "https://gemini.google.com/app");
+test("registry lists all official chatbots with stable tab ids and home urls", () => {
+  assert.deepEqual(CHATBOT_IDS, [
+    "claude",
+    "chatgpt",
+    "gemini",
+    "qwen",
+    "zai",
+    "deepseek",
+    "kimi",
+    "grok",
+    "perplexity",
+    "mistral",
+    "copilot",
+  ]);
+  const expected: Record<(typeof CHATBOT_IDS)[number], { homeUrl: string; tabId: string }> = {
+    claude: { homeUrl: "https://claude.ai/new", tabId: "polymind-claude" },
+    chatgpt: { homeUrl: "https://chatgpt.com/", tabId: "polymind-chatgpt" },
+    gemini: { homeUrl: "https://gemini.google.com/app", tabId: "polymind-gemini" },
+    qwen: { homeUrl: "https://chat.qwen.ai/", tabId: "polymind-qwen" },
+    zai: { homeUrl: "https://chat.z.ai/", tabId: "polymind-zai" },
+    deepseek: { homeUrl: "https://chat.deepseek.com/", tabId: "polymind-deepseek" },
+    kimi: { homeUrl: "https://www.kimi.com/", tabId: "polymind-kimi" },
+    grok: { homeUrl: "https://grok.com/", tabId: "polymind-grok" },
+    perplexity: { homeUrl: "https://www.perplexity.ai/", tabId: "polymind-perplexity" },
+    mistral: { homeUrl: "https://chat.mistral.ai/", tabId: "polymind-mistral" },
+    copilot: { homeUrl: "https://copilot.com/", tabId: "polymind-copilot" },
+  };
+  for (const id of CHATBOT_IDS) {
+    assert.equal(CHATBOTS[id].id, id);
+    assert.equal(CHATBOTS[id].tabId, expected[id].tabId);
+    assert.equal(CHATBOTS[id].homeUrl, expected[id].homeUrl);
+  }
 });
 
 test("Claude conversation URLs are distinguished from the new-chat URL", () => {
@@ -32,6 +56,50 @@ test("ChatGPT and Gemini conversation URLs require an id", () => {
   assert.equal(isConversationUrl("gemini", "https://gemini.google.com/app"), false);
 });
 
+test("Qwen excludes the unstable guest conversation URL", () => {
+  assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/c/abc"), true);
+  assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/c/abc/"), true);
+  assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/c/guest"), false);
+  assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/c/guest/"), false);
+  assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/"), false);
+  assert.equal(isConversationUrl("qwen", "https://evil.example/c/abc"), false);
+});
+
+test("Z.ai, DeepSeek, Kimi, and Grok conversation URLs require their path ids", () => {
+  assert.equal(isConversationUrl("zai", "https://chat.z.ai/c/abc"), true);
+  assert.equal(isConversationUrl("zai", "https://chat.z.ai/"), false);
+  assert.equal(isConversationUrl("deepseek", "https://chat.deepseek.com/a/chat/s/abc"), true);
+  assert.equal(isConversationUrl("deepseek", "https://chat.deepseek.com/"), false);
+  assert.equal(isConversationUrl("kimi", "https://www.kimi.com/chat/abc"), true);
+  assert.equal(isConversationUrl("kimi", "https://www.kimi.com/"), false);
+  assert.equal(isConversationUrl("kimi", "https://kimi.com/chat/abc"), false);
+  assert.equal(isConversationUrl("grok", "https://grok.com/c/abc"), true);
+  assert.equal(isConversationUrl("grok", "https://grok.com/"), false);
+});
+
+test("Perplexity excludes ephemeral new-session URLs", () => {
+  assert.equal(isConversationUrl("perplexity", "https://www.perplexity.ai/search/abc"), true);
+  assert.equal(isConversationUrl("perplexity", "https://www.perplexity.ai/search/abc/"), true);
+  assert.equal(
+    isConversationUrl("perplexity", "https://www.perplexity.ai/search/new/27c124f1-0829"),
+    false,
+  );
+  assert.equal(isConversationUrl("perplexity", "https://www.perplexity.ai/search/new"), false);
+  assert.equal(isConversationUrl("perplexity", "https://www.perplexity.ai/"), false);
+});
+
+test("Mistral and Copilot support their current and legacy conversation paths", () => {
+  assert.equal(isConversationUrl("mistral", "https://chat.mistral.ai/chat/abc"), true);
+  assert.equal(isConversationUrl("mistral", "https://chat.mistral.ai/work/abc"), true);
+  assert.equal(isConversationUrl("mistral", "https://chat.mistral.ai/work"), false);
+  assert.equal(isConversationUrl("mistral", "https://chat.mistral.ai/"), false);
+  assert.equal(isConversationUrl("copilot", "https://copilot.com/chat/conversation/abc"), true);
+  assert.equal(isConversationUrl("copilot", "https://copilot.com/chats/abc"), true);
+  assert.equal(isConversationUrl("copilot", "https://copilot.com/chat"), false);
+  assert.equal(isConversationUrl("copilot", "https://copilot.com/"), false);
+  assert.equal(isConversationUrl("copilot", "https://copilot.microsoft.com/chats/abc"), false);
+});
+
 test("sameThread ignores query and hash but rejects different ids and origins", () => {
   assert.equal(
     sameThread("claude", "https://claude.ai/chat/abc?x=1#y", "https://claude.ai/chat/abc"),
@@ -39,6 +107,10 @@ test("sameThread ignores query and hash but rejects different ids and origins", 
   );
   assert.equal(
     sameThread("chatgpt", "https://chatgpt.com/c/one?model=x", "https://chatgpt.com/c/one#tail"),
+    true,
+  );
+  assert.equal(
+    sameThread("deepseek", "https://chat.deepseek.com/a/chat/s/one?x=1", "https://chat.deepseek.com/a/chat/s/one"),
     true,
   );
   assert.equal(
