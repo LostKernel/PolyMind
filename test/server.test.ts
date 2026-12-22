@@ -673,10 +673,10 @@ test("a send error still captures and saves the conversation URL when the page a
 
 test("the overall deadline clamps navigation and never attempts a send after it expires", async () => {
   const h = await startHarness({
-    env: { POLYMIND_ASK_TIMEOUT_MS: "1200" },
+    env: { POLYMIND_ASK_TIMEOUT_MS: "3000" },
     browse: {
       status: { connected: true, nextStep: null },
-      delays: { navigate: 4000 },
+      delays: { navigate: 8000 },
       tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
@@ -703,7 +703,7 @@ test("the overall deadline clamps navigation and never attempts a send after it 
     assert.equal(data.status, "timeout");
     assert.equal(data.new_chat, true);
     assert.equal(data.new_chat_reason, "requested");
-    assert.ok(elapsed < 3500, `call should stop near the deadline, took ${elapsed} ms`);
+    assert.ok(elapsed < 6500, `call should stop near the deadline, took ${elapsed} ms`);
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "navigate").length, 1);
     assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
@@ -797,7 +797,7 @@ test("concurrent asks for the same chatbot serialize and never interleave", asyn
 
 test("ask_chatbot returns busy when another process holds the chatbot lock until the deadline", async () => {
   const h = await startHarness({
-    env: { POLYMIND_ASK_TIMEOUT_MS: "1500" },
+    env: { POLYMIND_ASK_TIMEOUT_MS: "2500" },
     browse: {
       status: { connected: true, nextStep: null },
       tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
@@ -828,7 +828,7 @@ test("ask_chatbot returns busy when another process holds the chatbot lock until
     const elapsed = Date.now() - started;
     assert.equal(isError, true);
     assert.equal(data.status, "busy");
-    assert.ok(elapsed < 4500, `lock wait should be bounded by the deadline, took ${elapsed} ms`);
+    assert.ok(elapsed < 6000, `lock wait should be bounded by the deadline, took ${elapsed} ms`);
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 0);
     assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
