@@ -31,6 +31,257 @@ async function runGeneratedScript(script: string, page: unknown): Promise<unknow
   return await fn(page);
 }
 
+interface FakeElementOptions {
+  classes?: string[];
+  attrs?: Record<string, string>;
+  text?: string;
+  overflowY?: string;
+  scrollTop?: number;
+  scrollHeight?: number;
+  clientHeight?: number;
+}
+
+function parseAttrSelector(inner: string): {
+  name: string;
+  operator?: string;
+  value?: string;
+  ignoreCase?: boolean;
+} | null {
+  const match =
+    /^([a-zA-Z0-9_-]+)(?:\s*([*^$~|]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))(?:\s+([iI]))?)?$/.exec(
+      inner.trim(),
+    );
+  if (!match) return null;
+  return {
+    name: match[1].toLowerCase(),
+    operator: match[2],
+    value: match[3] ?? match[4] ?? match[5] ?? "",
+    ignoreCase: Boolean(match[6]),
+  };
+}
+
+function matchesSimpleSelector(el: FakeElement, selector: string): boolean {
+  let rest = selector.trim();
+  if (!rest) return false;
+  const tag = /^[a-zA-Z][a-zA-Z0-9-]*/.exec(rest);
+  if (tag) {
+    if (el.tag.toLowerCase() !== tag[0].toLowerCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
+  while (rest.length > 0) {
+    if (rest.startsWith(".")) {
+      const match = /^\.([a-zA-Z0-9_-]+)/.exec(rest);
+      if (!match || !el.classes.includes(match[1])) return false;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (rest.startsWith("#")) {
+      const match = /^#([a-zA-Z0-9_-]+)/.exec(rest);
+      if (!match || el.attrs.id !== match[1]) return false;
+      rest = rest.slice(match[0].length);
+      continue;
+    }
+    if (rest.startsWith("[")) {
+      let quote = "";
+      let end = -1;
+      for (let i = 1; i < rest.length; i += 1) {
+        const ch = rest[i];
+        if (quote) {
+          if (ch === quote) quote = "";
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === "]") {
+          end = i;
+          break;
+        }
+      }
+      if (end === -1) return false;
+      const parsed = parseAttrSelector(rest.slice(1, end));
+      if (!parsed) return false;
+      let actual = parsed.name === "class" ? el.classes.join(" ") : (el.attrs[parsed.name] ?? "");
+      if (parsed.name === "class" || parsed.name === "id") {
+        if (parsed.name === "class" && !el.attrs.class && el.classes.length === 0) actual = "";
+        if (parsed.name === "id") actual = el.attrs.id ?? "";
+      } else if (!(parsed.name in el.attrs)) {
+        if (parsed.operator === undefined) return false;
+      }
+      let expected = parsed.value ?? "";
+      if (parsed.operator === undefined) {
+        if (!(parsed.name in el.attrs) && el.classes.length === 0) return false;
+      } else {
+        if (parsed.ignoreCase) {
+          actual = actual.toLowerCase();
+          expected = expected.toLowerCase();
+        }
+        if (parsed.operator === "=" && actual !== expected) return false;
+        if (parsed.operator === "*=" && !actual.includes(expected)) return false;
+        if (parsed.operator === "^=" && !actual.startsWith(expected)) return false;
+        if (parsed.operator === "$=" && !actual.endsWith(expected)) return false;
+        if (parsed.operator === "~=" && !actual.split(/\s+/).includes(expected)) return false;
+        if (parsed.operator === "|=" && actual !== expected && !actual.startsWith(`${expected}-`)) {
+          return false;
+        }
+      }
+      rest = rest.slice(end + 1);
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+class FakeElement {
+  readonly tag: string;
+  readonly classes: string[];
+  readonly attrs: Record<string, string>;
+  readonly ownText: string;
+  readonly children: FakeElement[] = [];
+  parentElement: FakeElement | null = null;
+  readonly overflowY: string;
+  scrollTop: number;
+  readonly scrollHeight: number;
+  readonly clientHeight: number;
+  readonly display = "block";
+  readonly visibility = "visible";
+  readonly opacity = "1";
+  order = 0;
+
+  constructor(tag: string, opts: FakeElementOptions = {}) {
+    this.tag = tag;
+    this.classes = opts.classes ?? [];
+    this.attrs = opts.attrs ?? {};
+    this.ownText = opts.text ?? "";
+    this.overflowY = opts.overflowY ?? "visible";
+    this.scrollTop = opts.scrollTop ?? 0;
+    this.scrollHeight = opts.scrollHeight ?? 0;
+    this.clientHeight = opts.clientHeight ?? 0;
+  }
+
+  append(...children: FakeElement[]): FakeElement {
+    for (const child of children) {
+      child.parentElement = this;
+      this.children.push(child);
+    }
+    return this;
+  }
+
+  get innerText(): string {
+    const parts: string[] = [];
+    if (this.ownText) parts.push(this.ownText);
+    for (const child of this.children) {
+      const text = child.innerText;
+      if (text) parts.push(text);
+    }
+    return parts.join("\n");
+  }
+
+  getBoundingClientRect(): { width: number; height: number } {
+    return { width: 10, height: 10 };
+  }
+
+  getAttribute(name: string): string | null {
+    if (name === "class") return this.classes.join(" ");
+    return this.attrs[name] ?? null;
+  }
+
+  contains(node: FakeElement): boolean {
+    for (const child of this.children) {
+      if (child === node || child.contains(node)) return true;
+    }
+    return false;
+  }
+
+  matches(selector: string): boolean {
+    return selector
+      .split(",")
+      .some((part) => matchesSimpleSelector(this, part.trim()));
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      for (const child of node.children) {
+        if (child.matches(selector)) out.push(child);
+        walk(child);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  compareDocumentPosition(other: FakeElement): number {
+    if (this === other) return 0;
+    return other.order > this.order ? 4 : 2;
+  }
+}
+
+class FakeDocument {
+  readonly title: string;
+  readonly href: string;
+  readonly body: FakeElement;
+  readonly documentElement: FakeElement;
+
+  constructor(opts: { title?: string; href: string; children: FakeElement[] }) {
+    this.title = opts.title ?? "Test Chat";
+    this.href = opts.href;
+    this.body = new FakeElement("body");
+    this.body.append(...opts.children);
+    this.documentElement = new FakeElement("html");
+    this.documentElement.parentElement = null;
+    this.documentElement.append(this.body);
+    let order = 0;
+    const assign = (node: FakeElement): void => {
+      node.order = order++;
+      for (const child of node.children) assign(child);
+    };
+    assign(this.body);
+  }
+
+  querySelectorAll(selector: string): FakeElement[] {
+    return this.body.querySelectorAll(selector);
+  }
+}
+
+async function runTranscriptInFakeDom(
+  chatbot: ChatbotId,
+  doc: FakeDocument,
+): Promise<TranscriptSnapshot> {
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const previous = {
+    document: globals.document,
+    location: globals.location,
+    getComputedStyle: globals.getComputedStyle,
+  };
+  const fakePage = {
+    evaluate: async (fn: unknown, arg: unknown) => {
+      globals.document = doc;
+      globals.location = { href: doc.href };
+      globals.getComputedStyle = (el: FakeElement) => ({
+        display: el.display,
+        visibility: el.visibility,
+        opacity: el.opacity,
+        overflowY: el.overflowY,
+      });
+      try {
+        return await (fn as (cfg: unknown) => unknown)(arg);
+      } finally {
+        for (const [key, value] of Object.entries(previous)) {
+          if (value === undefined) delete globals[key];
+          else globals[key] = value;
+        }
+      }
+    },
+  };
+  return (await runGeneratedScript(
+    buildTranscriptScript(chatbot),
+    fakePage,
+  )) as TranscriptSnapshot;
+}
+
+function el(tag: string, opts: FakeElementOptions = {}, ...children: FakeElement[]): FakeElement {
+  return new FakeElement(tag, opts).append(...children);
+}
+
 interface FakeSendPageOptions {
   baseline?: { count: number; text: string };
   sendVisible?: boolean;
@@ -148,6 +399,137 @@ test("transcript script extracts ordered roles, dedupes wrappers, and scrolls la
     assert.deepEqual(await runGeneratedScript(script, page), stub);
     assert.equal(seenConfig?.id, id);
   }
+});
+
+test("transcript script dedupes nested wrappers in document order and drops empty messages", async () => {
+  const scroll = el("div", { overflowY: "auto", scrollTop: 40, scrollHeight: 100, clientHeight: 10 });
+  const firstUser = el(
+    "div",
+    { attrs: { "data-testid": "user-message" } },
+    el(
+      "div",
+      { attrs: { "data-testid": "user-message" } },
+      el("p", { classes: ["whitespace-pre-wrap"], text: "First question" }),
+    ),
+  );
+  const firstAssistant = el(
+    "div",
+    { attrs: { "data-testid": "assistant-message" }, text: "Copy Regenerate" },
+    el(
+      "div",
+      { attrs: { "data-testid": "assistant-message" } },
+      el("div", { classes: ["standard-markdown"], text: "First answer" }),
+    ),
+  );
+  const emptyUser = el(
+    "div",
+    { attrs: { "data-testid": "user-message" } },
+    el("p", { classes: ["whitespace-pre-wrap"], text: "   " }),
+  );
+  const emptyAssistant = el("div", {
+    attrs: { "data-testid": "assistant-message" },
+    text: "Chrome only",
+  });
+  const secondUser = el(
+    "div",
+    { attrs: { "data-testid": "user-message" } },
+    el("p", { classes: ["whitespace-pre-wrap"], text: "Second question" }),
+  );
+  const secondAssistant = el(
+    "div",
+    { attrs: { "data-testid": "assistant-message" } },
+    el("div", { classes: ["standard-markdown"], text: "Second answer" }),
+  );
+  scroll.append(
+    firstUser,
+    firstAssistant,
+    emptyUser,
+    emptyAssistant,
+    secondUser,
+    secondAssistant,
+  );
+  const doc = new FakeDocument({
+    href: "https://claude.ai/chat/c1",
+    children: [scroll, el("div", { attrs: { "data-testid": "chat-input" } })],
+  });
+
+  const snap = await runTranscriptInFakeDom("claude", doc);
+  assert.equal(snap.url, "https://claude.ai/chat/c1");
+  assert.equal(snap.title, "Test Chat");
+  assert.equal(snap.ready, true);
+  assert.equal(snap.login, false);
+  assert.equal(snap.challenge, false);
+  assert.equal(snap.error_text, "");
+  assert.deepEqual(snap.messages, [
+    { role: "user", text: "First question" },
+    { role: "assistant", text: "First answer" },
+    { role: "user", text: "Second question" },
+    { role: "assistant", text: "Second answer" },
+  ]);
+  assert.equal(scroll.scrollTop, 0);
+});
+
+test("transcript script supports self-matching userText and dedupes nested text matches", async () => {
+  const qwenScroll = el("div", {
+    overflowY: "auto",
+    scrollTop: 30,
+    scrollHeight: 100,
+    clientHeight: 10,
+  });
+  const qwenUser = el("div", {
+    classes: ["qwen-chat-message-user"],
+    text: "Self matched prompt",
+  });
+  const qwenAssistant = el(
+    "div",
+    { classes: ["qwen-chat-message-assistant"], text: "Chrome" },
+    el("div", { classes: ["custom-qwen-markdown"], text: "Qwen answer" }),
+  );
+  qwenScroll.append(qwenUser, qwenAssistant);
+  const qwenDoc = new FakeDocument({
+    href: "https://chat.qwen.ai/c/c1",
+    children: [qwenScroll, el("textarea", { classes: ["message-input-textarea"] })],
+  });
+  const qwenSnap = await runTranscriptInFakeDom("qwen", qwenDoc);
+  assert.equal(qwenSnap.ready, true);
+  assert.equal(qwenSnap.login, false);
+  assert.deepEqual(qwenSnap.messages, [
+    { role: "user", text: "Self matched prompt" },
+    { role: "assistant", text: "Qwen answer" },
+  ]);
+  assert.equal(qwenScroll.scrollTop, 0);
+
+  const kimiScroll = el("div", {
+    overflowY: "auto",
+    scrollTop: 25,
+    scrollHeight: 100,
+    clientHeight: 10,
+  });
+  const kimiUser = el(
+    "div",
+    { classes: ["chat-content-item-user"], text: "Chrome label" },
+    el(
+      "div",
+      { classes: ["segment-content-box"] },
+      el("div", { classes: ["user-content"], text: "Kimi prompt" }),
+    ),
+  );
+  kimiScroll.append(kimiUser);
+  const kimiDoc = new FakeDocument({
+    href: "https://www.kimi.com/chat/c1",
+    children: [
+      kimiScroll,
+      el("div", {
+        classes: ["chat-input-editor"],
+        attrs: { "data-lexical-editor": "true", contenteditable: "true" },
+      }),
+    ],
+  });
+  const kimiSnap = await runTranscriptInFakeDom("kimi", kimiDoc);
+  assert.equal(kimiSnap.ready, true);
+  assert.equal(kimiSnap.login, false);
+  assert.deepEqual(kimiSnap.messages, [{ role: "user", text: "Kimi prompt" }]);
+  assert.equal(kimiScroll.scrollTop, 0);
 });
 
 test("send prompt is JSON-escaped and never raw-interpolated", async () => {

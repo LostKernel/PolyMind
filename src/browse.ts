@@ -296,11 +296,21 @@ export class BrowseClient {
     return parsed.found ? parsed.value : res.stdout.trim();
   }
 
-  async execute<T>(tab: string, code: string, timeoutMs = 60000): Promise<T> {
+  async execute<T>(
+    tab: string,
+    code: string,
+    timeoutMs = 60000,
+    hardTimeoutMs?: number,
+  ): Promise<T> {
     const effectiveTimeout = timeoutMs;
+    const defaultHardTimeout = effectiveTimeout + 1000;
+    const hardTimeout =
+      hardTimeoutMs === undefined || !Number.isFinite(hardTimeoutMs)
+        ? defaultHardTimeout
+        : Math.min(defaultHardTimeout, Math.max(1, Math.floor(hardTimeoutMs)));
     const res = await this.invoke(
       ["execute", "--file", "-", "--tab", tab, "--timeoutMs", String(effectiveTimeout)],
-      { input: code, timeoutMs: effectiveTimeout + 1000 },
+      { input: code, timeoutMs: hardTimeout },
     );
     requireSuccess(res, "execute");
     return parseExecuteOutput<T>(res.stdout);

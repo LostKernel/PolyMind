@@ -1742,7 +1742,10 @@ test("read_transcript reuses an existing read tab by navigating it", async () =>
   const h = await startHarness({
     browse: {
       status: { connected: true, nextStep: null },
-      tabs: [tab("201", "polymind-read-claude", "https://claude.ai/chat/old")],
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_THREAD),
+        tab("201", "polymind-read-claude", "https://claude.ai/chat/old"),
+      ],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
         POLYMIND_TRANSCRIPT: [transcriptSnapshot(), transcriptSnapshot()],
@@ -1750,6 +1753,8 @@ test("read_transcript reuses an existing read tab by navigating it", async () =>
     },
   });
   try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
     const { data } = await h.callJson<ReadResult>("read_transcript", {
       chatbot: "claude",
       conversation_url: CLAUDE_THREAD,
@@ -1759,7 +1764,16 @@ test("read_transcript reuses an existing read tab by navigating it", async () =>
     assert.equal(callsOf(calls, "tabs.new").length, 0);
     const nav = calls.find((call) => call.kind === "navigate");
     assert.ok(nav);
-    assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(nav.tab, "201");
+    const closes = calls.filter((call) => call.kind === "tabs.close");
+    assert.equal(closes.length, 1);
+    assert.equal(closes[0].tab, "201");
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
+    const state = await h.readBrowseState();
+    const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-claude"), true);
   } finally {
     await h.close();
   }
@@ -1854,7 +1868,7 @@ test("read_transcript aborts early when the page redirects away from the convers
   const h = await startHarness({
     browse: {
       status: { connected: true, nextStep: null },
-      tabs: [],
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
         POLYMIND_TRANSCRIPT: [
@@ -1864,6 +1878,8 @@ test("read_transcript aborts early when the page redirects away from the convers
     },
   });
   try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
     const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
       chatbot: "claude",
       conversation_url: CLAUDE_THREAD,
@@ -1875,6 +1891,12 @@ test("read_transcript aborts early when the page redirects away from the convers
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "execute", "POLYMIND_TRANSCRIPT").length, 1);
     assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
+    const state = await h.readBrowseState();
+    const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-claude"), true);
   } finally {
     await h.close();
   }
@@ -1945,6 +1967,8 @@ test("read_transcript returns busy when another process holds the chatbot lock",
     },
   });
   try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
     await fs.mkdir(path.join(h.stateDir, "locks"), { recursive: true });
     await fs.writeFile(
       path.join(h.stateDir, "locks", "claude.lock"),
@@ -1968,7 +1992,11 @@ test("read_transcript returns busy when another process holds the chatbot lock",
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "tabs.new").length, 0);
     assert.equal(callsOf(calls, "execute").length, 0);
-    assert.equal(await h.readState("claude"), null);
+    assert.equal(callsOf(calls, "navigate").length, 0);
+    assert.equal(callsOf(calls, "tabs.close").length, 0);
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
   } finally {
     await h.close();
   }
@@ -1978,7 +2006,7 @@ test("read_transcript reports transcript execute failures and still closes the t
   const h = await startHarness({
     browse: {
       status: { connected: true, nextStep: null },
-      tabs: [],
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
         POLYMIND_TRANSCRIPT: [{ exitCode: 1, stderr: "Error: boom\n" }],
@@ -1986,6 +2014,8 @@ test("read_transcript reports transcript execute failures and still closes the t
     },
   });
   try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
     const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
       chatbot: "claude",
       conversation_url: CLAUDE_THREAD,
@@ -1995,6 +2025,12 @@ test("read_transcript reports transcript execute failures and still closes the t
     assert.match(data.message ?? "", /boom/);
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
+    const state = await h.readBrowseState();
+    const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-claude"), true);
   } finally {
     await h.close();
   }
@@ -2005,7 +2041,7 @@ test("read_transcript times out and closes the temporary read tab within the bud
     env: { POLYMIND_READ_TIMEOUT_MS: "1200" },
     browse: {
       status: { connected: true, nextStep: null },
-      tabs: [],
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
       },
@@ -2015,6 +2051,8 @@ test("read_transcript times out and closes the temporary read tab within the bud
     },
   });
   try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
     const started = Date.now();
     const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
       chatbot: "claude",
@@ -2027,9 +2065,51 @@ test("read_transcript times out and closes the temporary read tab within the bud
     assert.ok(elapsed < 4000, `timeout should stop near the budget, took ${elapsed} ms`);
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
     const state = await h.readBrowseState();
     const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
     assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-claude"), true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript closes the temporary read tab when a transcript execute hangs past its deadline", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_READ_TIMEOUT_MS: "2000" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [{ delayMs: 60000, json: transcriptSnapshot({ messages: [] }) }],
+      },
+    },
+  });
+  try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
+    const started = Date.now();
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+      timeout_seconds: 15,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.ok(elapsed < 2300, `hung execute should finish near the 2000ms budget, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_TRANSCRIPT").length, 1);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
+    const state = await h.readBrowseState();
+    const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-claude"), true);
   } finally {
     await h.close();
   }

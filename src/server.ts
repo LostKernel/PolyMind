@@ -455,7 +455,12 @@ async function probeTab(
     throw new BrowseError("timeout", "Timed out before probing the tab");
   }
   const timeout = Math.max(1, Math.min(PROBE_TIMEOUT_MS, remaining));
-  return rt.browse.execute<ProbeResult>(tab, buildProbeScript(chatbot), timeout);
+  return rt.browse.execute<ProbeResult>(
+    tab,
+    buildProbeScript(chatbot),
+    timeout,
+    Math.max(1, Math.floor(remaining)),
+  );
 }
 
 interface UrlCheckResult {
@@ -1535,27 +1540,25 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
         for (;;) {
           const timeoutHint =
             "Check the conversation URL and browser tab, or retry with a longer timeout_seconds.";
-          if (workDeadline - rt.now() <= 0) {
+          const pollRemaining = workDeadline - rt.now();
+          if (pollRemaining <= 0) {
             return timeoutResult(`Timed out waiting for the ${name} conversation transcript.`, {
               url: lastUrl,
               title,
               hint: timeoutHint,
             });
           }
-          const pollTimeout = clampTimeout(workDeadline, rt.now(), POLL_TIMEOUT_MS);
-          if (pollTimeout === null) {
-            return timeoutResult(`Timed out waiting for the ${name} conversation transcript.`, {
-              url: lastUrl,
-              title,
-              hint: timeoutHint,
-            });
-          }
+          const pollTimeout = Math.max(
+            1,
+            Math.min(Math.floor(POLL_TIMEOUT_MS), Math.floor(pollRemaining)),
+          );
           let snap: TranscriptSnapshot;
           try {
             snap = await rt.browse.execute<TranscriptSnapshot>(
               tab,
               buildTranscriptScript(chatbot),
               pollTimeout,
+              pollRemaining,
             );
           } catch (err) {
             return readFailure(err, "transcript", { url: lastUrl, title });

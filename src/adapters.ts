@@ -592,6 +592,17 @@ const DOM_HELPERS = `
     }
     return (message.innerText || "").trim();
   };
+  const outermostMatches = (selector, root) => {
+    let nodes = [];
+    const scope = root || document;
+    try { nodes = Array.from(scope.querySelectorAll(selector)); } catch (e) { nodes = []; }
+    const kept = [];
+    for (const node of nodes) {
+      if (kept.some((el) => el === node || el.contains(node))) continue;
+      kept.push(node);
+    }
+    return kept;
+  };
   const extractUserText = (cfg, message) => {
     if (!message) return "";
     if (cfg.userText) {
@@ -601,22 +612,12 @@ const DOM_HELPERS = `
       if (selfMatches) {
         blocks = [message];
       } else {
-        try { blocks = Array.from(message.querySelectorAll(cfg.userText)); } catch (e) { blocks = []; }
+        try { blocks = outermostMatches(cfg.userText, message); } catch (e) { blocks = []; }
       }
       const parts = blocks.map((el) => (el.innerText || "").trim()).filter(Boolean);
       if (parts.length > 0) return parts.join("\\n\\n");
     }
     return "";
-  };
-  const outermostMatches = (selector) => {
-    let nodes = [];
-    try { nodes = Array.from(document.querySelectorAll(selector)); } catch (e) { nodes = []; }
-    const kept = [];
-    for (const node of nodes) {
-      if (kept.some((el) => el === node || el.contains(node))) continue;
-      kept.push(node);
-    }
-    return kept;
   };
   const transcriptMessages = (cfg) => {
     const entries = [];
