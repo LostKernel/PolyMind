@@ -175,6 +175,24 @@ if (command === "tabs") {
     process.exit(0);
   }
 
+  if (action === "close") {
+    const tabArg = getFlag("--tab");
+    let delayMs = 0;
+    const output = withState((state) => {
+      state.tabs ??= [];
+      const index = state.tabs.findIndex(
+        (tab) => String(tab.tab) === String(tabArg) || tab.id === tabArg,
+      );
+      if (index >= 0) state.tabs.splice(index, 1);
+      logEntry({ kind: "tabs.close", args: argv, tab: tabArg });
+      delayMs = Number(state.delays?.["tabs.close"] ?? state.delays?.tabs ?? 0);
+      return { closed: [tabArg] };
+    });
+    if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+    process.stdout.write(JSON.stringify(output));
+    process.exit(0);
+  }
+
   const group = getFlag("--group");
   let delayMs = 0;
   const output = withState((state) => {
@@ -212,7 +230,7 @@ if (command === "navigate") {
 
 if (command === "execute") {
   const tabArg = getFlag("--tab") ?? "";
-  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL|POLYMIND_URL)\s*\*\//.exec(stdin);
+  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL|POLYMIND_TRANSCRIPT|POLYMIND_URL)\s*\*\//.exec(stdin);
   const marker = markerMatch ? markerMatch[1] : "UNKNOWN";
 
   const prepared = withState((state) => {

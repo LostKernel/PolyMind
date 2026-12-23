@@ -319,6 +319,22 @@ test("handoff parses outcome timeout from exit code 1 and passes message and tim
   }
 });
 
+test("closeTab closes a tab by id", async () => {
+  const ctx = await setup({
+    tabs: [{ tab: "55", id: "polymind-read-claude", url: "https://claude.ai/chat/c1" }],
+  });
+  try {
+    await ctx.client.closeTab("55");
+    assert.equal((await ctx.client.tabs()).length, 0);
+    const calls = await readCalls(ctx.dir);
+    const close = calls.find((call) => call.kind === "tabs.close");
+    assert.ok(close);
+    assert.deepEqual(close.args, ["tabs", "--action", "close", "--tab", "55"]);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test("missing browse binary throws BrowseError code not_found", async () => {
   const client = new BrowseClient({
     env: { PATH: "", Path: "", path: "" },

@@ -278,6 +278,14 @@ export class BrowseClient {
     throw new BrowseError("invalid_output", "browse tabs new response did not contain a tab");
   }
 
+  async closeTab(tab: string, timeoutMs?: number): Promise<void> {
+    const res = await this.invoke(
+      ["tabs", "--action", "close", "--tab", tab],
+      { timeoutMs: clampTimeout(timeoutMs, 15000) },
+    );
+    requireSuccess(res, "tabs close");
+  }
+
   async navigate(tab: string, url: string, timeoutMs?: number): Promise<unknown> {
     const res = await this.invoke(
       ["navigate", url, "--tab", tab, "--waitUntil", "settle"],
