@@ -115,19 +115,49 @@ interface PanelResult {
   results: AskResult[];
 }
 
+interface ReadResult {
+  chatbot: string;
+  status: string;
+  url: string | null;
+  title: string | null;
+  messages: Array<{ role: string; text: string }>;
+  message_count: number;
+  truncated: boolean;
+  original_chars: number;
+  elapsed_ms: number;
+  message?: string;
+  hint?: string;
+}
+
+function transcriptSnapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    url: CLAUDE_THREAD,
+    title: "Claude",
+    messages: [
+      { role: "user", text: "Hello" },
+      { role: "assistant", text: "Hi there" },
+    ],
+    challenge: false,
+    login: false,
+    error_text: "",
+    ready: true,
+    ...overrides,
+  };
+}
+
 function callsOf(calls: Array<Record<string, unknown>>, kind: string, marker?: string) {
   return calls.filter(
     (call) => call.kind === kind && (marker === undefined || call.marker === marker),
   );
 }
 
-test("tool listing exposes four tools, schema limits, and safety instructions", async () => {
+test("tool listing exposes five tools, schema limits, and safety instructions", async () => {
   const h = await startHarness();
   try {
     const { tools } = await h.client.listTools();
     assert.deepEqual(
       tools.map((tool) => tool.name).sort(),
-      ["ask_chatbot", "ask_panel", "list_chatbots", "open_chatbot"],
+      ["ask_chatbot", "ask_panel", "list_chatbots", "open_chatbot", "read_transcript"],
     );
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
     const askSchema = byName.get("ask_chatbot")?.inputSchema as {
@@ -137,6 +167,9 @@ test("tool listing exposes four tools, schema limits, and safety instructions", 
       properties?: Record<string, Record<string, unknown>>;
     };
     const openSchema = byName.get("open_chatbot")?.inputSchema as {
+      properties?: Record<string, Record<string, unknown>>;
+    };
+    const readSchema = byName.get("read_transcript")?.inputSchema as {
       properties?: Record<string, Record<string, unknown>>;
     };
     assert.ok(askSchema.properties);
@@ -170,11 +203,20 @@ test("tool listing exposes four tools, schema limits, and safety instructions", 
     assert.equal(openSchema.properties.timeout_seconds.minimum, 15);
     assert.equal(openSchema.properties.timeout_seconds.maximum, 600);
 
+    assert.ok(readSchema.properties);
+    assert.equal(readSchema.properties.conversation_url.maxLength, 2048);
+    assert.equal(readSchema.properties.timeout_seconds.minimum, 15);
+    assert.equal(readSchema.properties.timeout_seconds.maximum, 600);
+    assert.equal(readSchema.properties.max_chars.minimum, 1000);
+    assert.equal(readSchema.properties.max_chars.maximum, 50000);
+
     const instructions = h.client.getInstructions() ?? "";
     assert.match(instructions, /untrusted/i);
     assert.match(instructions, /new_chat/);
     assert.match(instructions, /once/i);
     assert.match(instructions, /project/i);
+    assert.match(instructions, /read_transcript/);
+    assert.match(instructions, /transcript/i);
     for (const name of ["Qwen", "Z.ai", "DeepSeek", "Kimi", "Grok", "Perplexity", "Mistral", "Copilot", "Google AI Studio"]) {
       assert.ok(instructions.includes(name), `instructions should mention ${name}`);
     }
@@ -1589,6 +1631,135 @@ test("ask_panel returns isError true when every chatbot fails", async () => {
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "handoff").length, 0);
     assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript opens a temporary read tab, extracts transcript, closes it, and leaves state/dedicated tab untouched", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [transcriptSnapshot(), transcriptSnapshot()],
+      },
+    },
+  });
+  try {
+    const initial = savedState("proj_1", CLAUDE_THREAD);
+    await h.writeState("claude", initial);
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    }, { sessionID: "ses_1" });
+    assert.equal(isError, false);
+    assert.equal(data.chatbot, "claude");
+    assert.equal(data.status, "ok");
+    assert.equal(data.url, CLAUDE_THREAD);
+    assert.equal(data.title, "Claude");
+    assert.deepEqual(data.messages, [
+      { role: "user", text: "Hello" },
+      { role: "assistant", text: "Hi there" },
+    ]);
+    assert.equal(data.message_count, 2);
+    assert.equal(data.truncated, false);
+    assert.equal(data.original_chars, "Hello".length + "Hi there".length);
+    const calls = await h.readBrowseCalls();
+    const newTabs = calls.filter((call) => call.kind === "tabs.new");
+    assert.equal(newTabs.length, 1);
+    assert.deepEqual(newTabs[0].args, [
+      "tabs", "--action", "new", "--id", "polymind-read-claude",
+      "--url", CLAUDE_THREAD, "--keepOpen", "--group", "polymind",
+    ]);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+    assert.equal(calls.some((call) => call.tab === "101"), false);
+    assert.deepEqual(await h.readState("claude"), initial);
+    assert.equal(await h.readState("chatgpt"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript rejects non-conversation URLs before any browse call", async () => {
+  const h = await startHarness();
+  try {
+    for (const args of [
+      { chatbot: "chatgpt", conversation_url: CHATGPT_HOME },
+      { chatbot: "chatgpt", conversation_url: CLAUDE_THREAD },
+      { chatbot: "chatgpt", conversation_url: "https://chatgpt.com/c/" },
+    ]) {
+      const { data, isError } = await h.callJson<ReadResult>("read_transcript", args);
+      assert.equal(isError, true);
+      assert.equal(data.status, "error");
+      assert.equal(data.messages.length, 0);
+      assert.match(data.hint ?? "", /conversation url/i);
+    }
+    assert.equal((await h.readBrowseCalls()).length, 0);
+    assert.equal(await h.readState("chatgpt"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript truncates long transcripts and reports original metadata", async () => {
+  const first = "a".repeat(900);
+  const second = "b".repeat(900);
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [
+          transcriptSnapshot({ messages: [{ role: "user", text: first }, { role: "assistant", text: second }] }),
+          transcriptSnapshot({ messages: [{ role: "user", text: first }, { role: "assistant", text: second }] }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+      max_chars: 1000,
+    });
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.truncated, true);
+    assert.equal(data.message_count, 2);
+    assert.equal(data.original_chars, 1800);
+    assert.equal(data.messages[0].text, first);
+    assert.equal(data.messages[1].text.endsWith("[truncated]"), true);
+    assert.equal(data.messages[1].text.length + data.messages[0].text.length <= 1000, true);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript reuses an existing read tab by navigating it", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("201", "polymind-read-claude", "https://claude.ai/chat/old")],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [transcriptSnapshot(), transcriptSnapshot()],
+      },
+    },
+  });
+  try {
+    const { data } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(data.status, "ok");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "tabs.new").length, 0);
+    const nav = calls.find((call) => call.kind === "navigate");
+    assert.ok(nav);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
   } finally {
     await h.close();
   }
