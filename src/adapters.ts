@@ -117,8 +117,16 @@ const COMMON_ERROR_TEXT =
 // - Google AI Studio: aistudio.google.com is Google-account login-gated; the calibration browser
 //   was redirected to the available-regions docs page, so its selectors are research-based
 //   (Angular web components) and have not been exercised end-to-end.
-// - Transcript user-message selectors are research-based from public adapter configs and are
-//   live-calibrated where reachable; README records the verification status.
+// - Transcript extraction was live-calibrated on 2026-12-23 using fresh, harmless one-turn
+//   scratch conversations. End-to-end user/assistant extraction returned the exact test prompt and
+//   reply for Claude, ChatGPT, Gemini, DeepSeek, and Google AI Studio. Gemini uses
+//   `.query-text-line` for user text to avoid the wrapper's "You said" label and duplicate prompt.
+// - Z.ai's transcript user selector was live-verified, but its assistant selector remains
+//   unverified because the site returned a model-capacity error instead of a normal answer.
+// - Qwen was signed out (`/c/guest` is not a stable thread URL), Kimi, Mistral, and Copilot were
+//   login-gated, and Grok and Perplexity showed verification challenges. Their transcript
+//   selectors remain research-based from public adapter configs and unverified live; README
+//   records the verification status.
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -190,7 +198,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     assistant: "model-response",
     assistantText: "message-content",
     user: 'user-query, section[data-test-id="user-query"]',
-    userText: '.query-text, [data-testid="user-prompt-content"]',
+    userText: ".query-text-line",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[aria-label*="Stop response" i]'],

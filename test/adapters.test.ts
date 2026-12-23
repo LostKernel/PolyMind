@@ -111,6 +111,7 @@ test("every site config defines user and userText selectors", () => {
     extractConfig(buildProbeScript("gemini")).user,
     'user-query, section[data-test-id="user-query"]',
   );
+  assert.equal(extractConfig(buildProbeScript("gemini")).userText, ".query-text-line");
   assert.equal(extractConfig(buildProbeScript("deepseek")).user, ".ds-message:not(:has(.ds-markdown))");
   assert.equal(extractConfig(buildProbeScript("aistudio")).user, ".chat-turn-container.user");
 });
