@@ -124,13 +124,16 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
 test("package metadata is prepared for npm as polymind-mcp", async () => {
   const pkg = JSON.parse(await readRepoFile("package.json")) as {
     name?: string;
+    version?: string;
     private?: boolean;
+    bin?: Record<string, string>;
     repository?: { type?: string; url?: string };
     scripts?: Record<string, string>;
     files?: string[];
   };
   assert.equal(pkg.name, "polymind-mcp");
   assert.equal(Object.prototype.hasOwnProperty.call(pkg, "private"), false);
+  assert.deepEqual(pkg.bin, { polymind: "dist/index.js" });
   assert.deepEqual(pkg.repository, {
     type: "git",
     url: "git+https://github.com/LostKernel/PolyMind.git",
@@ -144,6 +147,24 @@ test("package metadata is prepared for npm as polymind-mcp", async () => {
   };
   assert.equal(lock.name, "polymind-mcp");
   assert.equal(lock.packages?.[""]?.name, "polymind-mcp");
+});
+
+test("README documents npx install instructions for the published package", async () => {
+  const readme = await readRepoFile("README.md");
+  const pkg = JSON.parse(await readRepoFile("package.json")) as { version?: string };
+  assert.ok(pkg.version, "package.json must have a version");
+  const spec = `polymind-mcp@${pkg.version}`;
+  assert.match(readme, /^### 2\. Run PolyMind with npx \(recommended\)/m);
+  assert.ok(
+    readme.includes(`"command": ["npx", "-y", "${spec}"]`),
+    "README must show OpenCode launching the pinned npm package with npx",
+  );
+  assert.ok(
+    readme.includes(`OpenCode launches \`npx -y ${spec}\``),
+    "README must document the npx launch command",
+  );
+  assert.match(readme, /"cwd":\s*"~/);
+  assert.match(readme, /first run downloads the package/i);
 });
 
 test("README lists every tool, chatbot, state locations, and honest platform status", async () => {

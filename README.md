@@ -97,7 +97,45 @@ If the relay is not running, start it with `browse serve` (or let `browse` start
 
 > **Windows note:** if Smart App Control is enforced, it may block the unsigned `browse.exe`. That is an upstream `browse` constraint; PolyMind will report `browser_disconnected` until `browse` is running and connected.
 
-### 2. Build PolyMind
+### 2. Run PolyMind with npx (recommended)
+
+The published package is `polymind-mcp` and exposes the `polymind` command; no clone or local build is required. Add the `polymind` entry under `mcp.servers.polymind` in your global OpenCode config (`opencode.json` or `opencode.jsonc`; on Windows the config lives under `%USERPROFILE%\.config\opencode\`, on macOS and Linux under `~/.config/opencode/`). Merge it into your existing file and preserve all other keys.
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "polymind": {
+        "type": "local",
+        "command": ["npx", "-y", "polymind-mcp@0.1.0"],
+        "cwd": "~",
+        "pool": true,
+        "environment": {
+          "POLYMIND_BROWSE_BIN": "<absolute path to browse binary, optional if on PATH>",
+          "POLYMIND_OPENCODE_BIN": "<absolute path to opencode CLI, optional if on PATH>"
+        },
+        "timeout": {
+          "startup": 30000,
+          "catalog": 30000,
+          "execution": 660000
+        }
+      }
+    }
+  }
+}
+```
+
+OpenCode launches `npx -y polymind-mcp@0.1.0` automatically as a local stdio MCP server; the first run downloads the package and its dependencies into the npm cache. The example pins `@0.1.0` for reproducible installs. Omit the version (or update it) when you want the latest release instead.
+
+- `cwd: "~"` gives the pooled local server a fixed directory so `pool: true` shares one PolyMind connection across OpenCode projects on this machine.
+- The `timeout` block overrides OpenCode's per-server timeouts in milliseconds: 30 s for startup and catalog, 660 s for execution (above PolyMind's 600 s maximum tool timeout, with margin). Other servers are unaffected.
+- `POLYMIND_BROWSE_BIN` and `POLYMIND_OPENCODE_BIN` are optional when `browse` and `opencode` are on `PATH`.
+- Config changes apply live in OpenCode. Restarting OpenCode or reloading MCP servers is harmless.
+
+### 3. Build and add PolyMind from source (alternative)
+
+If you prefer to run a local checkout instead of the npm package:
 
 ```sh
 git clone https://github.com/LostKernel/PolyMind.git
@@ -109,11 +147,7 @@ npm test
 
 `npm run build` compiles TypeScript into `dist/`. The MCP entry point is `dist/index.js`. Tests use fake `browse` and OpenCode executables, so they need neither a browser nor network access.
 
-### 3. Add PolyMind to OpenCode
-
-Add the `polymind` entry under `mcp.servers.polymind` in your global OpenCode config (`opencode.json` or `opencode.jsonc`; on Windows the config lives under `%USERPROFILE%\.config\opencode\`, on macOS and Linux under `~/.config/opencode/`). Merge it into your existing file and preserve all other keys.
-
-Replace the `<...>` placeholders with absolute paths for your machine:
+To point OpenCode at the local build, replace the `npx` entry above with this config and replace the `<...>` placeholders with absolute paths for your machine:
 
 ```jsonc
 {
@@ -139,10 +173,7 @@ Replace the `<...>` placeholders with absolute paths for your machine:
 }
 ```
 
-- `pool: true` with the fixed `cwd` shares one PolyMind connection across OpenCode projects on this machine.
-- The `timeout` block overrides OpenCode's per-server timeouts in milliseconds: 30 s for startup and catalog, 660 s for execution (above PolyMind's 600 s maximum tool timeout, with margin). Other servers are unaffected.
-- `POLYMIND_BROWSE_BIN` and `POLYMIND_OPENCODE_BIN` are optional when `browse` and `opencode` are on `PATH`.
-- Config changes apply live in OpenCode. Restarting OpenCode or reloading MCP servers is harmless.
+The `pool`, `timeout`, `environment`, and live-reload behavior described under the npx option apply here as well; the fixed `cwd` is the local checkout directory.
 
 ## Tools
 
