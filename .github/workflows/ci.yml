@@ -11,10 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # GitHub's Intel macOS runner pools (macos-26-intel and macos-15-intel)
-        # repeatedly failed to acquire hosted runners. The macOS 15 arm64 image
-        # runs the same platform-neutral fake-browser and MCP test suites.
-        os: [ubuntu-latest, windows-latest, macos-15]
+        # macos-latest currently points at the macOS 26 arm64 image, whose
+        # GitHub-hosted runners can stay queued for long periods. The Intel
+        # image is a separate pool and is also free for public repositories.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4
