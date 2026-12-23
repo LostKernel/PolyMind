@@ -195,7 +195,7 @@ test("README lists every tool, chatbot, state locations, and honest platform sta
 test("CI workflow tests Node 22 and 24 on Linux, Windows, and macOS", async () => {
   const ci = await readRepoFile(".github/workflows/ci.yml");
   assert.match(ci, /runs-on:\s*\$\{\{\s*matrix\.os\s*\}\}/);
-  assert.match(ci, /os:\s*\[.*ubuntu-latest.*windows-latest.*macos-15-intel.*\]/);
+  assert.match(ci, /os:\s*\[.*ubuntu-latest.*windows-latest.*macos-15.*\]/);
   assert.match(ci, /node:\s*\[.*22.*24.*\]/);
   assert.match(ci, /actions\/checkout@/);
   assert.match(ci, /actions\/setup-node@/);
