@@ -689,10 +689,12 @@ test("a send error still captures and saves the conversation URL when the page a
 
 test("the overall deadline clamps navigation and never attempts a send after it expires", async () => {
   const h = await startHarness({
-    env: { POLYMIND_ASK_TIMEOUT_MS: "3000" },
+    // Leave enough budget for fake-browse process startup before navigation;
+    // CI runners can take several seconds just to spawn the fake CLI.
+    env: { POLYMIND_ASK_TIMEOUT_MS: "8000" },
     browse: {
       status: { connected: true, nextStep: null },
-      delays: { navigate: 8000 },
+      delays: { navigate: 20000 },
       tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
       responses: {
         POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
@@ -719,7 +721,7 @@ test("the overall deadline clamps navigation and never attempts a send after it 
     assert.equal(data.status, "timeout");
     assert.equal(data.new_chat, true);
     assert.equal(data.new_chat_reason, "requested");
-    assert.ok(elapsed < 6500, `call should stop near the deadline, took ${elapsed} ms`);
+    assert.ok(elapsed < 12000, `call should stop near the deadline, took ${elapsed} ms`);
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "navigate").length, 1);
     assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);

@@ -949,6 +949,7 @@ async function askLocked(
     const idle = await waitForIdle(rt, chatbot, tab, deadline);
     if (idle.kind === "failed") {
       return make({
+        ...decisionFields,
         status: idle.status,
         tab,
         url: idle.url ?? lastUrl,
@@ -960,6 +961,7 @@ async function askLocked(
 
   if (deadline - rt.now() <= 0) {
     return make({
+      ...decisionFields,
       status: "timeout",
       tab,
       url: lastUrl,
