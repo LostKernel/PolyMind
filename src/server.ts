@@ -70,6 +70,7 @@ const NAVIGATE_TIMEOUT_MS = 45000;
 const TABS_TIMEOUT_MS = 45000;
 const HANDOFF_RESERVE_MS = 5000;
 const READ_CLEANUP_RESERVE_MS = 2000;
+const READ_CLEANUP_MIN_MS = 500;
 const TRUNCATION_MARKER = "\n\n[truncated]";
 const SHORT_REPLY_MAX_CHARS = 800;
 const MESSAGE_TEXT_LIMIT = 500;
@@ -1381,7 +1382,11 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
 
   const totalBudgetMs = timeoutBudgetMs(timeoutSeconds, rt.readTimeoutMs);
   const deadline = startedAt + totalBudgetMs;
-  const cleanupReserveMs = Math.min(READ_CLEANUP_RESERVE_MS, Math.floor(totalBudgetMs / 10));
+  const cleanupReserveMs = Math.min(
+    READ_CLEANUP_RESERVE_MS,
+    totalBudgetMs,
+    Math.max(READ_CLEANUP_MIN_MS, Math.floor(totalBudgetMs / 10)),
+  );
   const workDeadline = deadline - cleanupReserveMs;
 
   const timeoutResult = (message: string, extra: Partial<ReadResult> = {}): ReadResult =>
@@ -1392,6 +1397,46 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
       hint: "Retry with a longer timeout_seconds.",
       ...extra,
     });
+
+  const readFailure = (
+    err: unknown,
+    phase: "tab" | "navigate" | "probe" | "transcript",
+    extra: Partial<ReadResult> = {},
+  ): ReadResult => {
+    const disconnect = isDisconnectFailure(err);
+    const timedOut = isTimeoutFailure(err);
+    const status: ReadStatus = disconnect
+      ? "browser_disconnected"
+      : timedOut
+        ? "timeout"
+        : "error";
+    let message: string;
+    if (phase === "tab") {
+      message = timedOut
+        ? `Timed out opening the temporary read tab for ${name}.`
+        : `Could not open the temporary read tab for ${name}: ${errorMessage(err)}`;
+    } else if (phase === "navigate") {
+      message = timedOut
+        ? `Timed out navigating to the ${name} conversation.`
+        : `Could not open the ${name} conversation: ${errorMessage(err)}`;
+    } else if (phase === "probe") {
+      message = timedOut
+        ? `Timed out probing the ${name} conversation.`
+        : `Could not inspect the ${name} conversation: ${errorMessage(err)}`;
+    } else {
+      message = timedOut
+        ? `Timed out waiting for the ${name} conversation transcript.`
+        : `Failed to read the ${name} conversation transcript: ${errorMessage(err)}`;
+    }
+    const fallbackHint =
+      timedOut || phase === "transcript"
+        ? "Check the conversation URL and browser tab, or retry with a longer timeout_seconds."
+        : HINT_CHECK_TAB;
+    const hint = disconnect
+      ? failureHint(err, HINT_INSTALL_BROWSE)
+      : failureHint(err, fallbackHint);
+    return make({ status, message, hint, ...extra });
+  };
 
   try {
     const statusTimeout = clampTimeout(workDeadline, rt.now(), PROBE_TIMEOUT_MS);
@@ -1406,7 +1451,7 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
     }
     if (!status.connected) {
       return make({
-        status: "error",
+        status: "browser_disconnected",
         url: conversationUrl,
         message: "Browser is not connected to the browse relay.",
         hint: status.nextStep ?? HINT_DISCONNECTED_FALLBACK,
@@ -1431,15 +1476,7 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
             tabTimeout,
           );
         } catch (err) {
-          const timedOut = isTimeoutFailure(err);
-          return make({
-            status: timedOut ? "timeout" : "error",
-            url: conversationUrl,
-            message: timedOut
-              ? `Timed out opening the temporary read tab for ${name}.`
-              : `Could not open the temporary read tab for ${name}: ${errorMessage(err)}`,
-            hint: failureHint(err, HINT_CHECK_TAB),
-          });
+          return readFailure(err, "tab", { url: conversationUrl });
         }
         tab = ensured.tab;
         if (!ensured.created) {
@@ -1452,15 +1489,7 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
           try {
             await rt.browse.navigate(tab, conversationUrl, navTimeout);
           } catch (err) {
-            const timedOut = isTimeoutFailure(err);
-            return make({
-              status: timedOut ? "timeout" : "error",
-              url: conversationUrl,
-              message: timedOut
-                ? `Timed out navigating to the ${name} conversation.`
-                : `Could not open the ${name} conversation: ${errorMessage(err)}`,
-              hint: failureHint(err, HINT_CHECK_TAB),
-            });
+            return readFailure(err, "navigate", { url: conversationUrl });
           }
         }
 
@@ -1470,18 +1499,28 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
         try {
           probe = await probeTab(rt, chatbot, tab, workDeadline);
         } catch (err) {
-          const timedOut = isTimeoutFailure(err);
-          return make({
-            status: timedOut ? "timeout" : "error",
-            url: lastUrl,
-            message: timedOut
-              ? `Timed out probing the ${name} conversation.`
-              : `Could not inspect the ${name} conversation: ${errorMessage(err)}`,
-            hint: failureHint(err, HINT_CHECK_TAB),
-          });
+          return readFailure(err, "probe", { url: lastUrl });
         }
         if (typeof probe.url === "string" && probe.url) lastUrl = probe.url;
         if (typeof probe.title === "string" && probe.title) title = probe.title;
+        if (probe.state === "login_required") {
+          return make({
+            status: "login_required",
+            url: lastUrl,
+            title,
+            message: `${name} requires sign-in to read this conversation.`,
+            hint: `Call open_chatbot with chatbot "${chatbot}" to sign in, then retry.`,
+          });
+        }
+        if (probe.state === "bot_challenge") {
+          return make({
+            status: "bot_challenge",
+            url: lastUrl,
+            title,
+            message: `${name} is showing a verification challenge.`,
+            hint: `Call open_chatbot with chatbot "${chatbot}" and complete the verification in the browser tab, then retry.`,
+          });
+        }
         if (probe.state !== "ready") {
           return make({
             status: "error",
@@ -1519,16 +1558,7 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
               pollTimeout,
             );
           } catch (err) {
-            const timedOut = isTimeoutFailure(err);
-            return make({
-              status: timedOut ? "timeout" : "error",
-              url: lastUrl,
-              title,
-              message: timedOut
-                ? `Timed out waiting for the ${name} conversation transcript.`
-                : `Failed to read the ${name} conversation transcript: ${errorMessage(err)}`,
-              hint: failureHint(err, HINT_CHECK_TAB),
-            });
+            return readFailure(err, "transcript", { url: lastUrl, title });
           }
           if (!snap || typeof snap !== "object" || !Array.isArray(snap.messages)) {
             return make({
@@ -1539,17 +1569,60 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
               hint: "Retry, or call open_chatbot to inspect the browser tab.",
             });
           }
-          if (snap.challenge === true || snap.login === true) {
+          if (typeof snap.url === "string") {
+            lastUrl = snap.url || null;
+          }
+          if (typeof snap.title === "string" && snap.title) title = snap.title;
+          if (snap.challenge === true) {
+            return make({
+              status: "bot_challenge",
+              url: lastUrl,
+              title,
+              message: `${name} is showing a verification challenge.`,
+              hint: `Call open_chatbot with chatbot "${chatbot}" and complete the verification in the browser tab, then retry.`,
+            });
+          }
+          if (snap.login === true) {
+            return make({
+              status: "login_required",
+              url: lastUrl,
+              title,
+              message: `${name} requires sign-in to read this conversation.`,
+              hint: `Call open_chatbot with chatbot "${chatbot}" to sign in, then retry.`,
+            });
+          }
+          if (typeof snap.url !== "string" || !isConversationUrl(chatbot, snap.url)) {
             return make({
               status: "error",
               url: lastUrl,
               title,
-              message: `${name} is not ready to read this conversation.`,
-              hint: HINT_CHECK_TAB,
+              message: `The page did not stay on a ${name} conversation.`,
+              hint: `Check that the conversation URL is valid and accessible, or call open_chatbot with chatbot "${chatbot}" to inspect the tab, then retry.`,
             });
           }
-          if (typeof snap.url === "string" && snap.url) lastUrl = snap.url;
-          if (typeof snap.title === "string" && snap.title) title = snap.title;
+          const snapErrorText =
+            typeof snap.error_text === "string" ? snap.error_text.trim() : "";
+          if (snapErrorText) {
+            const classification = classifySiteText(chatbot, snapErrorText, false);
+            if (classification === "rate_limited") {
+              return make({
+                status: "error",
+                url: lastUrl,
+                title,
+                message: `${name} reports a usage or rate limit: ${summarizeText(snapErrorText)}`,
+                hint: "Wait for the limit to reset, try another chatbot, or use an official API. Do not retry immediately.",
+              });
+            }
+            if (classification === "error") {
+              return make({
+                status: "error",
+                url: lastUrl,
+                title,
+                message: `${name} reports an error on this page: ${summarizeText(snapErrorText)}`,
+                hint: `Check the conversation URL and browser tab, or retry once. Call open_chatbot with chatbot "${chatbot}" to inspect the tab, then retry.`,
+              });
+            }
+          }
           const messages = normalizeTranscriptMessages(snap.messages);
           const key = JSON.stringify(messages);
           if (messages.length > 0 && previousKey !== null && key === previousKey) {
@@ -1591,7 +1664,7 @@ async function readTranscript(rt: Runtime, params: ReadTranscriptParams): Promis
   } catch (err) {
     if (err instanceof LockTimeoutError) {
       return make({
-        status: "error",
+        status: "busy",
         url: conversationUrl,
         message: `Timed out waiting for another PolyMind request on ${name}.`,
         hint: "Wait for the in-flight request to finish and retry.",

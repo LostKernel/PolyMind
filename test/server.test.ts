@@ -1764,3 +1764,273 @@ test("read_transcript reuses an existing read tab by navigating it", async () =>
     await h.close();
   }
 });
+
+test("read_transcript returns login_required from probe without handoff and closes the temp tab", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ state: "login_required", url: "https://claude.ai/login" })],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "login_required");
+    assert.match(data.hint ?? "", /open_chatbot/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_TRANSCRIPT").length, 0);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript returns bot_challenge from a snapshot without handoff and closes the temp tab", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [
+          transcriptSnapshot({ challenge: true, messages: [], ready: false }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "bot_challenge");
+    assert.match(data.hint ?? "", /open_chatbot/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript returns login_required from a snapshot without handoff and closes the temp tab", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [
+          transcriptSnapshot({ login: true, messages: [], ready: false }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "login_required");
+    assert.match(data.hint ?? "", /open_chatbot/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "handoff").length, 0);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript aborts early when the page redirects away from the conversation", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [
+          transcriptSnapshot({ url: "https://claude.ai/", messages: [] }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.equal(data.url, "https://claude.ai/");
+    assert.match(data.hint ?? "", /conversation/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_TRANSCRIPT").length, 1);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript aborts early when the page reports a site error", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [
+          transcriptSnapshot({ error_text: "Something went wrong", messages: [] }),
+        ],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_TRANSCRIPT").length, 1);
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript returns browser_disconnected without opening a tab or writing state", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: false, nextStep: "Run browse serve and pair the extension." },
+      tabs: [],
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "browser_disconnected");
+    assert.match(data.hint ?? "", /browse serve/i);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "tabs.new").length, 0);
+    assert.equal(callsOf(calls, "execute").length, 0);
+    assert.equal(await h.readState("claude"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript returns busy when another process holds the chatbot lock", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_READ_TIMEOUT_MS: "1200" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [transcriptSnapshot(), transcriptSnapshot()],
+      },
+    },
+  });
+  try {
+    await fs.mkdir(path.join(h.stateDir, "locks"), { recursive: true });
+    await fs.writeFile(
+      path.join(h.stateDir, "locks", "claude.lock"),
+      JSON.stringify({
+        pid: process.pid,
+        token: "other-process",
+        created_at: new Date().toISOString(),
+      }),
+      "utf8",
+    );
+    const started = Date.now();
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+      timeout_seconds: 15,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "busy");
+    assert.ok(elapsed < 3000, `busy should stop near the budget, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "tabs.new").length, 0);
+    assert.equal(callsOf(calls, "execute").length, 0);
+    assert.equal(await h.readState("claude"), null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript reports transcript execute failures and still closes the temp tab", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_TRANSCRIPT: [{ exitCode: 1, stderr: "Error: boom\n" }],
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+    });
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.match(data.message ?? "", /boom/);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test("read_transcript times out and closes the temporary read tab within the budget", async () => {
+  const h = await startHarness({
+    env: { POLYMIND_READ_TIMEOUT_MS: "1200" },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+      },
+      defaultResponses: {
+        POLYMIND_TRANSCRIPT: transcriptSnapshot({ messages: [] }),
+      },
+    },
+  });
+  try {
+    const started = Date.now();
+    const { data, isError } = await h.callJson<ReadResult>("read_transcript", {
+      chatbot: "claude",
+      conversation_url: CLAUDE_THREAD,
+      timeout_seconds: 15,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(isError, true);
+    assert.equal(data.status, "timeout");
+    assert.ok(elapsed < 4000, `timeout should stop near the budget, took ${elapsed} ms`);
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "tabs.close").length, 1);
+    const state = await h.readBrowseState();
+    const tabs = (state.tabs as Array<Record<string, unknown>>) ?? [];
+    assert.equal(tabs.some((candidate) => candidate.id === "polymind-read-claude"), false);
+  } finally {
+    await h.close();
+  }
+});
