@@ -31,6 +31,21 @@ export interface PollSnapshot {
   ready: boolean;
 }
 
+export interface TranscriptMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface TranscriptSnapshot {
+  url: string;
+  title: string;
+  messages: TranscriptMessage[];
+  challenge: boolean;
+  login: boolean;
+  error_text: string;
+  ready: boolean;
+}
+
 export interface SiteConfig {
   id: ChatbotId;
   name: string;
@@ -40,6 +55,8 @@ export interface SiteConfig {
   send: string;
   assistant: string;
   assistantText: string;
+  user: string;
+  userText: string;
   fallbackToMessageText: boolean;
   streamingAttr: string;
   stopSelectors: string[];
@@ -100,6 +117,8 @@ const COMMON_ERROR_TEXT =
 // - Google AI Studio: aistudio.google.com is Google-account login-gated; the calibration browser
 //   was redirected to the available-regions docs page, so its selectors are research-based
 //   (Angular web components) and have not been exercised end-to-end.
+// - Transcript user-message selectors are research-based from public adapter configs and are
+//   live-calibrated where reachable; README records the verification status.
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -110,6 +129,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: '[data-testid="chat-input-send"]',
     assistant: '[data-testid="assistant-message"]',
     assistantText: ".standard-markdown",
+    user: '[data-testid="user-message"]',
+    userText: "p.whitespace-pre-wrap",
     fallbackToMessageText: false,
     streamingAttr: "data-is-streaming",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[data-testid*="stop" i]'],
@@ -136,6 +157,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     assistant:
       '[data-chatgpt-assistant-response], [data-message-author-role="assistant"]',
     assistantText: '[data-markdown-text-style="assistant-message"], .markdown',
+    user: '[data-message-author-role="user"], [data-content-search-unit-key$=":user"]',
+    userText: ".whitespace-pre-wrap",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['[data-testid="stop-button"]', 'button[aria-label*="Stop" i]'],
@@ -166,6 +189,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'button[aria-label*="Send"]',
     assistant: "model-response",
     assistantText: "message-content",
+    user: 'user-query, section[data-test-id="user-query"]',
+    userText: '.query-text, [data-testid="user-prompt-content"]',
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[aria-label*="Stop response" i]'],
@@ -191,6 +216,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'button[aria-label="Send"], button.send-button',
     assistant: ".qwen-chat-message-assistant",
     assistantText: ".custom-qwen-markdown",
+    user: ".qwen-chat-message-user, .chat-user-message-wrapper, .chat-user-message",
+    userText: ".qwen-chat-message-user, .chat-user-message-wrapper, .chat-user-message",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label="Stop"]', 'button[aria-label*="Stop" i]'],
@@ -216,6 +243,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: '#send-message-button, button[aria-label="Send Message"]',
     assistant: ".chat-assistant",
     assistantText: "#response-content-container .markdown-prose",
+    user: '[id^="message-"].user-message, .user-message .chat-user, .chat-user.markdown-prose, .chat-user, [data-message-author-role="user"], [data-role="user"]',
+    userText: ".chat-user.markdown-prose, .chat-user, [data-user-content]",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label="Stop"]', 'button[aria-label*="Stop" i]'],
@@ -240,6 +269,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: '[role="button"].ds-button--primary.ds-button--circle',
     assistant: ".ds-message:has(.ds-markdown)",
     assistantText: ".ds-markdown.ds-assistant-message-main-content",
+    user: ".ds-message:not(:has(.ds-markdown))",
+    userText: ".ds-message:not(:has(.ds-markdown))",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: [
@@ -278,6 +309,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     assistant: ".chat-content-item-assistant",
     assistantText:
       ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box > .markdown-container > .markdown",
+    user: ".segment.segment-user, .chat-content-item-user",
+    userText: ".segment-content-box, .user-content",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: [
@@ -315,6 +348,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'button[data-testid="chat-submit"]',
     assistant: '[data-testid="assistant-message"]',
     assistantText: '[data-response-markdown="true"], .response-content-markdown',
+    user: '[data-testid="user-message"]',
+    userText: '[data-testid="user-message"]',
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[aria-label*="停止"]'],
@@ -346,6 +381,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'button[aria-label="Submit"]',
     assistant: '.prose[data-renderer="lm"]',
     assistantText: '.prose[data-renderer="lm"]',
+    user: '.font-user-message, [data-testid="user-message"], [class*="group/query"]',
+    userText: '.font-user-message, [data-testid="user-message"], [class*="group/query"]',
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label*="Stop" i]', 'button[data-testid="stop-button"]'],
@@ -378,6 +415,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
       '[data-message-author-role="assistant"], [data-testid="assistant-message"]',
     assistantText:
       '[data-message-part-type="answer"], [data-testid="assistant-message"]',
+    user: '[data-message-author-role="user"], .user-message, [data-role="user"]',
+    userText: '[data-message-author-role="user"], .user-message, [data-role="user"]',
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['[data-testid="stop-generation"]', 'button[aria-label*="Stop" i]'],
@@ -412,6 +451,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
       '[data-testid="markdown-reply"], [data-content="ai-message"], [data-testid="ai-message-body"]',
     assistantText:
       '[data-testid="markdown-reply"], [data-content="ai-message"], [data-testid="ai-message-body"]',
+    user: '[data-content="user"], .user-turn, [data-testid="user-message"], [class*="group/user-message"], [class*="user-message"]',
+    userText: '[data-content="user"], .user-turn, [data-testid="user-message"], [class*="group/user-message"], [class*="user-message"]',
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: [
@@ -450,6 +491,8 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     assistant: ".chat-turn-container.model",
     assistantText:
       "ms-text-chunk ms-cmark-node.cmark-node, ms-prompt-chunk:not(:has(ms-thought-chunk)) ms-cmark-node.cmark-node",
+    user: ".chat-turn-container.user",
+    userText: "ms-prompt-chunk ms-cmark-node.cmark-node",
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: [
@@ -541,6 +584,76 @@ const DOM_HELPERS = `
     }
     return (message.innerText || "").trim();
   };
+  const extractUserText = (cfg, message) => {
+    if (!message) return "";
+    if (cfg.userText) {
+      let selfMatches = false;
+      try { selfMatches = typeof message.matches === "function" && message.matches(cfg.userText); } catch (e) { selfMatches = false; }
+      let blocks = [];
+      if (selfMatches) {
+        blocks = [message];
+      } else {
+        try { blocks = Array.from(message.querySelectorAll(cfg.userText)); } catch (e) { blocks = []; }
+      }
+      const parts = blocks.map((el) => (el.innerText || "").trim()).filter(Boolean);
+      if (parts.length > 0) return parts.join("\\n\\n");
+    }
+    return "";
+  };
+  const outermostMatches = (selector) => {
+    let nodes = [];
+    try { nodes = Array.from(document.querySelectorAll(selector)); } catch (e) { nodes = []; }
+    const kept = [];
+    for (const node of nodes) {
+      if (kept.some((el) => el === node || el.contains(node))) continue;
+      kept.push(node);
+    }
+    return kept;
+  };
+  const transcriptMessages = (cfg) => {
+    const entries = [];
+    for (const node of outermostMatches(cfg.user)) entries.push({ node: node, role: "user" });
+    for (const node of outermostMatches(cfg.assistant)) entries.push({ node: node, role: "assistant" });
+    entries.sort((a, b) => {
+      if (a.node === b.node) return 0;
+      const pos = a.node.compareDocumentPosition(b.node);
+      if (pos & 4) return -1;
+      if (pos & 2) return 1;
+      return 0;
+    });
+    const out = [];
+    const seenNodes = new Set();
+    for (const entry of entries) {
+      if (seenNodes.has(entry.node)) continue;
+      seenNodes.add(entry.node);
+      if (entry.role === "user") {
+        const text = extractUserText(cfg, entry.node);
+        if (text) out.push({ role: "user", text: text });
+      } else {
+        const text = extractAssistantText(cfg, entry.node);
+        if (text) out.push({ role: "assistant", text: text });
+      }
+    }
+    return out;
+  };
+  const scrollTranscriptTop = (cfg) => {
+    const nodes = [];
+    for (const selector of [cfg.user, cfg.assistant]) {
+      try { nodes.push(...Array.from(document.querySelectorAll(selector))); } catch (e) {}
+    }
+    for (const node of nodes) {
+      let parent = node.parentElement;
+      while (parent && parent !== document.body && parent !== document.documentElement) {
+        try {
+          const style = getComputedStyle(parent);
+          if (/(auto|scroll)/.test(style.overflowY || "") && parent.scrollHeight > parent.clientHeight + 4) {
+            parent.scrollTop = 0;
+          }
+        } catch (e) {}
+        parent = parent.parentElement;
+      }
+    }
+  };
   const stopVisible = (cfg) => anyVisible(cfg.stopSelectors);
   const isStreaming = (cfg, message) => {
     if (cfg.streamingAttr && message) {
@@ -628,6 +741,30 @@ ${DOM_HELPERS}
     assistant_text: extractAssistantText(cfg, last),
     streaming: isStreaming(cfg, last),
     stop_visible: stop,
+    challenge: challenge,
+    login: login,
+    error_text: collectErrorText(cfg),
+    ready: composerPresent && !challenge && !login
+  };
+}, CONFIG);
+`;
+}
+
+export function buildTranscriptScript(chatbot: ChatbotId): string {
+  const config = SITE_CONFIGS[chatbot];
+  return `/* POLYMIND_TRANSCRIPT */
+const CONFIG = ${jsonLiteral(config)};
+return await page.evaluate((cfg) => {
+${DOM_HELPERS}
+  const composerPresent = hasComposer(cfg);
+  const challenge = hasChallenge(cfg);
+  const login = isLogin(cfg, composerPresent);
+  scrollTranscriptTop(cfg);
+  const messages = transcriptMessages(cfg);
+  return {
+    url: location.href,
+    title: document.title,
+    messages: messages,
     challenge: challenge,
     login: login,
     error_text: collectErrorText(cfg),

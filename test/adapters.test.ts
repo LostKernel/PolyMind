@@ -4,10 +4,12 @@ import {
   buildPollScript,
   buildProbeScript,
   buildSendScript,
+  buildTranscriptScript,
   buildUrlScript,
   type PollSnapshot,
   type ProbeResult,
   type SendResult,
+  type TranscriptSnapshot,
 } from "../src/adapters.js";
 import { CHATBOT_IDS, CHATBOTS, type ChatbotId } from "../src/chatbots.js";
 
@@ -90,6 +92,60 @@ test("each builder emits its marker and a valid config literal", () => {
     assert.ok(url.includes("/* POLYMIND_URL */"));
     assert.match(url, /page\.evaluate\(/);
     assert.equal(extractConfig(url).id, id);
+
+    const transcript = buildTranscriptScript(id);
+    assert.ok(transcript.includes("/* POLYMIND_TRANSCRIPT */"));
+    assert.match(transcript, /page\.evaluate\(/);
+    assert.equal(extractConfig(transcript).id, id);
+  }
+});
+
+test("every site config defines user and userText selectors", () => {
+  for (const id of CHATBOT_IDS) {
+    const config = extractConfig(buildProbeScript(id));
+    assert.ok(typeof config.user === "string" && config.user.length > 0, `${id} user`);
+    assert.ok(typeof config.userText === "string" && config.userText.length > 0, `${id} userText`);
+  }
+  assert.equal(extractConfig(buildProbeScript("claude")).user, '[data-testid="user-message"]');
+  assert.equal(
+    extractConfig(buildProbeScript("gemini")).user,
+    'user-query, section[data-test-id="user-query"]',
+  );
+  assert.equal(extractConfig(buildProbeScript("deepseek")).user, ".ds-message:not(:has(.ds-markdown))");
+  assert.equal(extractConfig(buildProbeScript("aistudio")).user, ".chat-turn-container.user");
+});
+
+test("transcript script extracts ordered roles, dedupes wrappers, and scrolls lazy history", async () => {
+  for (const id of CHATBOT_IDS) {
+    const script = buildTranscriptScript(id);
+    assert.match(script, /transcriptMessages/);
+    assert.match(script, /extractUserText/);
+    assert.match(script, /scrollTranscriptTop/);
+    assert.match(script, /compareDocumentPosition/);
+    assert.match(script, /role: "user"/);
+    assert.match(script, /role: "assistant"/);
+    const stub: TranscriptSnapshot = {
+      url: "https://example.test/chat/c1",
+      title: "Example",
+      messages: [
+        { role: "user", text: "hello" },
+        { role: "assistant", text: "hi" },
+      ],
+      challenge: false,
+      login: false,
+      error_text: "",
+      ready: true,
+    };
+    let seenConfig: Record<string, unknown> | undefined;
+    const page = {
+      evaluate: async (fn: unknown, arg: unknown) => {
+        assert.equal(typeof fn, "function");
+        seenConfig = arg as Record<string, unknown>;
+        return stub;
+      },
+    };
+    assert.deepEqual(await runGeneratedScript(script, page), stub);
+    assert.equal(seenConfig?.id, id);
   }
 });
 
