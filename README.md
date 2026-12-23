@@ -1,9 +1,17 @@
-# PolyMind
+# PolyMind MCP
 
 > [!WARNING]
 > **Use at your own risk.** PolyMind automates the real web chat interfaces of the official AI provider websites listed below through your own browser session. Automating these sites may violate their terms of service and can lead to rate limits, feature restrictions, account suspension, or bans. PolyMind does not bypass CAPTCHAs, verification challenges, or usage limits. Prefer the providers' official APIs where available, and review each provider's terms before using this tool.
 
 PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.io/) server that lets [OpenCode](https://opencode.ai/) consult multiple AI chatbots through their real web chat UIs. It only targets official provider websites, not third-party aggregators. It does not use API keys or provider SDKs. Instead it drives your already-installed [`browse`](https://github.com/anomalyco/browse) relay and browser extension, reusing the browser you already use and the logins you already have.
+
+## Why use this?
+
+If you already use several chatbots in your browser, PolyMind MCP lets OpenCode ask them directly without API keys or copying answers between tabs. For example:
+
+> "Ask Claude to propose a design, ask ChatGPT for two alternatives, and ask Gemini to review the edge cases."
+
+PolyMind sends the prompt once to each selected chatbot through its real web UI and returns the answers to OpenCode.
 
 ## What you get
 
@@ -19,22 +27,22 @@ PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.
 
 PolyMind targets only these official provider websites:
 
-| ID | Chatbot | Home URL | Dedicated tab id |
-| --- | --- | --- | --- |
-| `claude` | Claude | `https://claude.ai/new` | `polymind-claude` |
-| `chatgpt` | ChatGPT | `https://chatgpt.com/` | `polymind-chatgpt` |
-| `gemini` | Gemini | `https://gemini.google.com/app` | `polymind-gemini` |
-| `qwen` | Qwen | `https://chat.qwen.ai/` | `polymind-qwen` |
-| `zai` | Z.ai (GLM) | `https://chat.z.ai/` | `polymind-zai` |
-| `deepseek` | DeepSeek | `https://chat.deepseek.com/` | `polymind-deepseek` |
-| `kimi` | Kimi | `https://www.kimi.com/` | `polymind-kimi` |
-| `grok` | Grok | `https://grok.com/` | `polymind-grok` |
-| `perplexity` | Perplexity | `https://www.perplexity.ai/` | `polymind-perplexity` |
-| `mistral` | Mistral | `https://chat.mistral.ai/` | `polymind-mistral` |
-| `copilot` | Copilot | `https://copilot.com/` | `polymind-copilot` |
-| `aistudio` | Google AI Studio | `https://aistudio.google.com/prompts/new_chat` | `polymind-aistudio` |
+| ID | Chatbot | Status | Home URL | Dedicated tab id |
+| --- | --- | --- | --- | --- |
+| `claude` | Claude | supported | `https://claude.ai/new` | `polymind-claude` |
+| `chatgpt` | ChatGPT | supported | `https://chatgpt.com/` | `polymind-chatgpt` |
+| `gemini` | Gemini | supported | `https://gemini.google.com/app` | `polymind-gemini` |
+| `qwen` | Qwen | experimental | `https://chat.qwen.ai/` | `polymind-qwen` |
+| `zai` | Z.ai (GLM) | experimental | `https://chat.z.ai/` | `polymind-zai` |
+| `deepseek` | DeepSeek | experimental | `https://chat.deepseek.com/` | `polymind-deepseek` |
+| `kimi` | Kimi | experimental | `https://www.kimi.com/` | `polymind-kimi` |
+| `grok` | Grok | experimental | `https://grok.com/` | `polymind-grok` |
+| `perplexity` | Perplexity | experimental | `https://www.perplexity.ai/` | `polymind-perplexity` |
+| `mistral` | Mistral | experimental | `https://chat.mistral.ai/` | `polymind-mistral` |
+| `copilot` | Copilot | experimental | `https://copilot.com/` | `polymind-copilot` |
+| `aistudio` | Google AI Studio | experimental | `https://aistudio.google.com/prompts/new_chat` | `polymind-aistudio` |
 
-See [Platform status](#platform-status) for which adapters have been live-verified; web chat UIs change frequently, so some newer adapters are best-effort until verified against your own logged-in browser session.
+Claude, ChatGPT, and Gemini are the primary supported adapters. All other chatbots are **experimental**: their adapters are included for testing and may have incomplete or unverified selectors. See [Platform status](#platform-status) for which adapters have been live-verified; web chat UIs change frequently, so some newer adapters are best-effort until verified against your own logged-in browser session.
 
 ## Requirements
 
@@ -92,7 +100,7 @@ If the relay is not running, start it with `browse serve` (or let `browse` start
 ### 2. Build PolyMind
 
 ```sh
-git clone <your PolyMind checkout or fork>
+git clone https://github.com/LostKernel/PolyMind.git
 cd PolyMind
 npm ci
 npm run build

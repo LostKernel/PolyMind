@@ -69,6 +69,7 @@ test("README documents public browse availability and install steps for every OS
 test("README documents Node 22, build steps, and the OpenCode server config", async () => {
   const readme = await readRepoFile("README.md");
   assert.match(readme, /Node(?:\.js)?\s*(?:>=|≥|\+)?\s*22/i);
+  assert.match(readme, /git clone https:\/\/github\.com\/LostKernel\/PolyMind\.git/);
   assert.match(readme, /npm ci/);
   assert.match(readme, /npm run build/);
   assert.match(readme, /npm test/);
@@ -83,6 +84,66 @@ test("README documents Node 22, build steps, and the OpenCode server config", as
   assert.match(readme, /"execution":\s*660000/);
   assert.match(readme, /POLYMIND_BROWSE_BIN/);
   assert.match(readme, /POLYMIND_OPENCODE_BIN/);
+});
+
+test("README is titled PolyMind MCP, explains why to use it, and marks experimental chatbots", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /^# PolyMind MCP\s*$/m);
+  const whyIndex = readme.search(/^## Why use this\?/m);
+  const whatIndex = readme.search(/^## What you get/m);
+  assert.ok(whyIndex >= 0, "README must include a Why use this? section");
+  assert.ok(whatIndex > whyIndex, "Why use this? must appear near the top before What you get");
+  assert.match(readme, /Ask Claude to propose a design, ask ChatGPT for two alternatives, and ask Gemini to review the edge cases/);
+
+  for (const id of ["claude", "chatgpt", "gemini"]) {
+    assert.match(
+      readme,
+      new RegExp(`^\\| \`${id}\` \\| [^|]+ \\| supported \\|`, "m"),
+      `${id} must be marked supported`,
+    );
+  }
+  for (const id of [
+    "qwen",
+    "zai",
+    "deepseek",
+    "kimi",
+    "grok",
+    "perplexity",
+    "mistral",
+    "copilot",
+    "aistudio",
+  ]) {
+    assert.match(
+      readme,
+      new RegExp(`^\\| \`${id}\` \\| [^|]+ \\| experimental \\|`, "m"),
+      `${id} must be marked experimental`,
+    );
+  }
+});
+
+test("package metadata is prepared for npm as polymind-mcp", async () => {
+  const pkg = JSON.parse(await readRepoFile("package.json")) as {
+    name?: string;
+    private?: boolean;
+    repository?: { type?: string; url?: string };
+    scripts?: Record<string, string>;
+    files?: string[];
+  };
+  assert.equal(pkg.name, "polymind-mcp");
+  assert.equal(Object.prototype.hasOwnProperty.call(pkg, "private"), false);
+  assert.deepEqual(pkg.repository, {
+    type: "git",
+    url: "git+https://github.com/LostKernel/PolyMind.git",
+  });
+  assert.equal(pkg.scripts?.prepublishOnly, "npm run build");
+  assert.ok(pkg.files?.includes("dist"));
+
+  const lock = JSON.parse(await readRepoFile("package-lock.json")) as {
+    name?: string;
+    packages?: Record<string, { name?: string }>;
+  };
+  assert.equal(lock.name, "polymind-mcp");
+  assert.equal(lock.packages?.[""]?.name, "polymind-mcp");
 });
 
 test("README lists every tool, chatbot, state locations, and honest platform status", async () => {
