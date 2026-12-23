@@ -87,7 +87,13 @@ test("README documents Node 22, build steps, and the OpenCode server config", as
 
 test("README lists every tool, chatbot, state locations, and honest platform status", async () => {
   const readme = await readRepoFile("README.md");
-  for (const tool of ["list_chatbots", "open_chatbot", "ask_chatbot", "ask_panel"]) {
+  for (const tool of [
+    "list_chatbots",
+    "open_chatbot",
+    "ask_chatbot",
+    "read_transcript",
+    "ask_panel",
+  ]) {
     assert.ok(readme.includes(tool), `README must mention ${tool}`);
   }
   for (const chatbot of [
@@ -107,6 +113,9 @@ test("README lists every tool, chatbot, state locations, and honest platform sta
     assert.ok(readme.includes(chatbot), `README must mention ${chatbot}`);
   }
   assert.match(readme, /new_chat/);
+  assert.match(readme, /temporary.*read tab|read tab.*temporary/i);
+  assert.match(readme, /untrusted external content/i);
+  assert.match(readme, /POLYMIND_READ_TIMEOUT_MS/);
   assert.match(readme, /state directory/i);
   assert.match(readme, /POLYMIND_STATE_DIR/);
   assert.match(readme, /LOCALAPPDATA/);

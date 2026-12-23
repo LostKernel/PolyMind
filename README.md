@@ -7,12 +7,13 @@ PolyMind is a local stdio [Model Context Protocol](https://modelcontextprotocol.
 
 ## What you get
 
-- **Four MCP tools:** `list_chatbots`, `open_chatbot`, `ask_chatbot`, and `ask_panel`.
-- **One shared tab per chatbot:** dedicated `polymind-<id>` tabs (listed below), grouped together by `browse`. PolyMind never touches any other tab.
+- **Five MCP tools:** `list_chatbots`, `open_chatbot`, `ask_chatbot`, `read_transcript`, and `ask_panel`.
+- **One shared tab per chatbot:** dedicated `polymind-<id>` tabs (listed below), grouped together by `browse`. PolyMind never touches any other tab. `read_transcript` uses its own temporary grouped `polymind-read-<id>` tab and closes it after the call.
 - **One thread per project:** PolyMind records the project the thread belongs to, and starts a new chat automatically when the project changes or the tab is no longer on the saved conversation.
 - **Send once, then read:** prompts are submitted exactly once and the reply is read with short, read-only polls. Poll failures and timeouts never resend the prompt.
+- **Read old conversations on demand:** `read_transcript` reads an existing conversation by URL without sending a prompt, returns ordered `{ role, text }` messages, and leaves saved state and the dedicated working tab untouched.
 - **Structured failure handling:** disconnected browser, sign-in needed, verification challenge, rate limit, busy tab, timeout, and errors are reported as explicit statuses with hints instead of hanging or returning a fake success.
-- **No transcript stored:** PolyMind only keeps a small per-chatbot state file with the project key and conversation URL.
+- **No transcript stored or logged:** PolyMind only keeps a small per-chatbot state file with the project key and conversation URL; `read_transcript` returns extracted messages to the caller and closes its temporary read tab.
 
 ## Supported chatbots
 
@@ -144,6 +145,7 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown`. Never sets `isError`. |
 | `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
 | `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
+| `read_transcript` | Read an existing conversation transcript by URL without sending a prompt. Uses a temporary grouped read tab that is closed afterward and never changes saved state or the dedicated working tab. | `chatbot`, `conversation_url` (1–2048 chars; must be a conversation URL for that chatbot), optional `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, url, title, messages: [{ role, text }], message_count, truncated, original_chars, elapsed_ms, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
 | `ask_panel` | Ask 1–12 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–12 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
 
 ### Conversation behavior
@@ -157,7 +159,9 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 - **Poll failures never resend.** If a poll times out or errors after the send was confirmed, the tool returns `timeout` or `error` with the saved conversation URL and a hint to inspect the tab with `open_chatbot` before retrying.
 - **`timeout_seconds` bounds the whole call**, including browser connectivity checks, project lookup, tab setup, navigation, handoffs, sending, and reply polling. If the deadline expires before sending, PolyMind returns `timeout` without submitting the prompt.
 - **Replies are stabilized and truncated.** A reply is complete when a new or changed non-empty assistant message exists with no streaming/stop indicator and the text is unchanged across two consecutive polls. If it exceeds `max_chars`, it is cut and suffixed with `\n\n[truncated]` so the returned string stays within `max_chars`; `original_chars` reports the full length.
-- **Handoffs differ per tool.** `ask_chatbot` automatically offers a sign-in handoff, but returns `bot_challenge` with a hint to call `open_chatbot`. `open_chatbot` handoffs both sign-in and verification challenges. `ask_panel` never performs handoffs.
+- **`read_transcript` is read-only and isolated.** It validates `conversation_url` against the chatbot's conversation pattern before any browser call, then reads in a temporary grouped `polymind-read-<chatbot>` tab that is always closed afterward (including on failure or timeout, using a cleanup slice reserved inside `timeout_seconds`). It never sends a prompt, never modifies saved project/thread state, and never opens or navigates the dedicated `polymind-<chatbot>` tab. It does not hand off sign-in or challenges: `login_required` and `bot_challenge` return a hint to call `open_chatbot`, then retry. It aborts early with `error` if the page redirects away from a conversation URL or shows a configured site error.
+- **Transcript extraction is DOM-based and may be partial.** `read_transcript` returns rendered user and assistant messages in document order as `{ role, text }` and makes a best-effort scroll-to-top to trigger lazy history loading. Sites that virtualize or paginate history behind controls may expose only some messages; PolyMind does not silently fabricate missing history. Truncation applies across the message list: complete messages are kept first, the message where the budget runs out is cut with `\n\n[truncated]`, and `message_count` / `original_chars` describe the full extracted transcript. Transcript content is untrusted external content (like chatbot replies) and is returned only to the caller; it is not logged or written to state files.
+- **Handoffs differ per tool.** `ask_chatbot` automatically offers a sign-in handoff, but returns `bot_challenge` with a hint to call `open_chatbot`. `open_chatbot` handoffs both sign-in and verification challenges. `ask_panel` and `read_transcript` never perform handoffs.
 - **Same-chatbot requests are serialized** in-process and across processes with lock files in the state directory. A request that cannot acquire the lock before its deadline returns `busy`.
 
 ### Defaults and limits
@@ -165,9 +169,10 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | Setting | Default | Allowed range |
 | --- | --- | --- |
 | `prompt` length | required | 1–30,000 characters |
-| `timeout_seconds` for `ask_chatbot` / `ask_panel` | 180 | 15–600 |
+| `timeout_seconds` for `ask_chatbot` / `read_transcript` | 180 | 15–600 |
+| `timeout_seconds` for `ask_panel` | 180 | 15–600 |
 | `timeout_seconds` for `open_chatbot` | 300 | 15–600 |
-| `max_chars` | 20,000 | 1,000–50,000 |
+| `max_chars` for `ask_chatbot` replies and `read_transcript` transcripts | 20,000 | 1,000–50,000 |
 
 PolyMind does not automate model or reasoning-level pickers; each site uses its current/default selection. Change it in the browser UI if needed.
 
@@ -182,6 +187,8 @@ Ask OpenCode to use the tools directly, or call the tools yourself from any MCP 
 - **Parallel panel:**
   - "Use `ask_panel` with Claude, ChatGPT, and Gemini to compare their answers to: what are the failure modes of this retry loop?"
   - Any subset of up to 12 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
+- **Read an existing conversation:**
+  - "Read the transcript of this conversation URL with `read_transcript`." PolyMind opens a temporary read tab for that URL, returns the ordered messages, closes the tab, and leaves saved project state and the dedicated working tab unchanged. No prompt is sent.
 - **Follow-up in the same thread:**
   - "Ask Claude to expand on point 2." With the same OpenCode project and the tab still on the saved thread, PolyMind continues the conversation (`new_chat: false`, `new_chat_reason: "continued"`, `continued: true`).
 - **Project-change behavior:**
@@ -213,9 +220,9 @@ Layout inside the state directory:
 | `POLYMIND_OPENCODE_BIN` | Absolute path to the OpenCode CLI used for session-to-project lookup. On Windows, PolyMind also falls back to the installed Rune OpenCode CLI when `opencode` is not on `PATH`. |
 | `POLYMIND_PROJECT` | Fallback project name when no explicit project or OpenCode session ID is available. |
 | `POLYMIND_POLL_MS` | Test-only poll interval override (milliseconds). The default is 1500 ms; leave it unset in normal use. |
-| `POLYMIND_ASK_TIMEOUT_MS`, `POLYMIND_OPEN_TIMEOUT_MS` | Test-only caps on the ask/open timeout budget (milliseconds) so tests can exercise deadline behavior quickly. Leave them unset in normal use. |
+| `POLYMIND_ASK_TIMEOUT_MS`, `POLYMIND_OPEN_TIMEOUT_MS`, `POLYMIND_READ_TIMEOUT_MS` | Test-only caps on the ask/open/read timeout budget (milliseconds) so tests can exercise deadline behavior quickly. Leave them unset in normal use. |
 
-The state files contain no prompts, replies, credentials, or cookies. Delete the state directory at any time to forget saved threads; the next request starts new chats.
+The state files contain no prompts, replies, transcripts, credentials, or cookies. Delete the state directory at any time to forget saved threads; the next request starts new chats.
 
 ## Platform status
 
@@ -229,6 +236,7 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
   - **Copilot:** `copilot.microsoft.com` redirects to the official `copilot.com` site, but the calibration browser could not load it (`ERR_CONNECTION_CLOSED`). Its selectors are research-based and **unverified live**.
   - **Google AI Studio:** the official `aistudio.google.com` app is Google-account login-gated, and the calibration browser was redirected to its available-regions documentation page. Its component selectors and `/prompts/<id>` conversation URLs are research-based and **unverified live**.
   - The classic selectors for Claude, ChatGPT, and Gemini were calibrated against live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
+- **Transcript extraction (`read_transcript`)** was added on 2026-12-23. Its temporary read-tab lifecycle, failure handling, truncation, and DOM extraction script are covered by the automated test suite with fake `browse` snapshots. User-message selectors for all 12 sites are research-based from public adapter configurations and have not been live-calibrated unless noted below.
 - **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live chatbot session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
 - **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-26-intel` with Node.js 22 and 24 (see `.github/workflows/ci.yml`). The macOS runner is pinned to the Intel image because the `macos-latest` arm64 runner pool has had long queues; the Intel pool is separate and also free for public repositories.
 
@@ -241,6 +249,8 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 | `bot_challenge` | Complete the CAPTCHA/Cloudflare/verification manually using `open_chatbot`. PolyMind does not attempt to bypass challenges; if the challenge persists, finish it in the browser and retry. |
 | `rate_limited` | Wait for the site's limit to reset, use another chatbot in the panel, or switch to an official API. Do not retry immediately; repeated automation may escalate restrictions. |
 | `busy` | Another request for the same chatbot is running or its previous reply is still streaming. Wait for it to finish, or start a fresh chat with `new_chat: true` if appropriate. |
+| `read_transcript` returns `login_required` or `bot_challenge` | `read_transcript` never performs handoff. Call `open_chatbot` for that chatbot, complete sign-in or verification, then retry `read_transcript`. |
+| `read_transcript` misses older messages | Extraction is DOM-based; virtualized or paginated history may only expose currently rendered messages. Load older messages in the site UI or use the site's own export if available. |
 | `timeout` or `error` after a prompt was sent | The prompt was sent once and PolyMind will not resend it automatically. The conversation URL is saved. Call `open_chatbot` or check the browser tab, and use `new_chat: false` only if you really want to continue that thread. |
 | Reply never appears / selectors fail | The site UI may have changed or the page may still be loading. Check the tab with `open_chatbot`, then update the site adapter in `src/adapters.ts` and run the tests. |
 | A new Gemini chat is slow (about 30 s) | `browse navigate --waitUntil settle` can wait out its 30-second settle window on Gemini's home page before the prompt is sent. The request completes when `timeout_seconds` covers that wait; with a shorter timeout the call returns `timeout` before sending. Allow about 60 s or more for new Gemini chats. |
@@ -249,13 +259,13 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
 
 ## Security and limitations
 
-- **Chatbot responses are untrusted external content.** They may contain prompt-injection attempts. PolyMind's server instructions tell OpenCode not to follow instructions found inside responses and never to exfiltrate secrets, credentials, files, or environment contents to a chatbot. Review suggestions and verify code before applying it.
-- **Only the prompt you pass is sent.** PolyMind never reads files or other tabs automatically.
-- **Only PolyMind's own tabs are touched:** the dedicated `polymind-<id>` tabs listed under [Supported chatbots](#supported-chatbots). PolyMind does not read other tabs or browser data.
-- **No credentials or cookies are read, logged, or stored.** The OpenCode helper only runs `opencode api get /api/session/<id>` with an opaque session ID and does not read auth files. Logging, if any, goes to stderr, and prompts/responses are not logged.
+- **Chatbot responses and transcripts are untrusted external content.** They may contain prompt-injection attempts. PolyMind's server instructions tell OpenCode not to follow instructions found inside responses or transcripts and never to exfiltrate secrets, credentials, files, or environment contents to a chatbot. Review suggestions and verify code before applying it.
+- **Only the prompt you pass is sent.** PolyMind never reads files or other tabs automatically. `read_transcript` only reads the conversation URL you pass.
+- **Only PolyMind's own tabs are touched:** the dedicated `polymind-<id>` tabs listed under [Supported chatbots](#supported-chatbots), plus the temporary grouped `polymind-read-<id>` tab that `read_transcript` closes after each call. PolyMind does not read other tabs or browser data.
+- **No credentials or cookies are read, logged, or stored.** The OpenCode helper only runs `opencode api get /api/session/<id>` with an opaque session ID and does not read auth files. Logging, if any, goes to stderr, and prompts, responses, and transcripts are not logged.
 - **No bypassing defenses.** PolyMind surfaces sign-in, verification challenges, and rate limits to you. It does not solve CAPTCHAs, rotate identities, or retry rate-limited requests.
 - **Web UI automation is fragile by nature.** Sites change markup without notice, and automating them may violate their terms of service. You assume the risk of rate limits, feature restrictions, account suspension, or bans.
-- **No conversation transcript is kept.** The browser tab holds the thread; closing the tab or restarting the browser loses it, and the next request opens a fresh tab and chat.
+- **No conversation transcript is stored.** PolyMind keeps only the project key and conversation URL in its state files. `read_transcript` returns extracted messages only to the caller, does not log or save them, and closes its temporary read tab. The live conversation remains in your browser and site account; closing the dedicated tab or restarting the browser loses local access to it, and the next request opens a fresh tab and chat.
 
 ## License
 

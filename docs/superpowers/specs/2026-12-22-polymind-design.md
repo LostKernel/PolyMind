@@ -12,8 +12,10 @@ chatbots. Some sites render a composer while signed out and only open a login fl
 site adapters can mark login
 markers as authoritative even when a composer is visible; guest-capable sites such as Qwen and
 Z.ai leave that override off. Qwen's `/c/guest` URL and Perplexity's `/search/new/...` URLs are
-not treated as stable conversation identities. See `README.md` for the exact live-verification
-status of each adapter; the original three-chatbot design below is retained as historical context.
+not treated as stable conversation identities. A read-only transcript tool is specified separately
+in `docs/superpowers/specs/2026-12-23-read-transcript-design.md`. See `README.md` for the exact
+live-verification status of each adapter; the original three-chatbot design below is retained as
+historical context.
 
 ## Live spike (completed 2026-12-22)
 
