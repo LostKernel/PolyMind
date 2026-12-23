@@ -228,7 +228,7 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
   - **Copilot:** `copilot.microsoft.com` redirects to the official `copilot.com` site, but the calibration browser could not load it (`ERR_CONNECTION_CLOSED`). Its selectors are research-based and **unverified live**.
   - The classic selectors for Claude, ChatGPT, and Gemini were calibrated against live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
 - **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live chatbot session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
-- **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-15-intel` with Node.js 22 and 24 (see `.github/workflows/ci.yml`). The macOS runner is pinned to the Intel image because the `macos-latest` arm64 image has been heavily queued on GitHub-hosted runners.
+- **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-26-intel` with Node.js 22 and 24 (see `.github/workflows/ci.yml`). The macOS runner is pinned to the Intel image because the `macos-latest` arm64 runner pool has had long queues; the Intel pool is separate and also free for public repositories.
 
 ## Troubleshooting
 

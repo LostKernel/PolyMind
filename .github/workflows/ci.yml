@@ -12,9 +12,9 @@ jobs:
       fail-fast: false
       matrix:
         # macos-latest currently points at the macOS 26 arm64 image, whose
-        # GitHub-hosted runners can stay queued for long periods. Pin the
-        # documented Intel image so the macOS jobs actually run.
-        os: [ubuntu-latest, windows-latest, macos-15-intel]
+        # GitHub-hosted runners can stay queued for long periods. The Intel
+        # image is a separate pool and is also free for public repositories.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
         node: [22, 24]
     steps:
       - uses: actions/checkout@v4
