@@ -102,6 +102,7 @@ test("README lists every tool, chatbot, state locations, and honest platform sta
     "Perplexity",
     "Mistral",
     "Copilot",
+    "Google AI Studio",
   ]) {
     assert.ok(readme.includes(chatbot), `README must mention ${chatbot}`);
   }

@@ -21,6 +21,7 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
     "perplexity",
     "mistral",
     "copilot",
+    "aistudio",
   ]);
   const expected: Record<(typeof CHATBOT_IDS)[number], { homeUrl: string; tabId: string }> = {
     claude: { homeUrl: "https://claude.ai/new", tabId: "polymind-claude" },
@@ -34,6 +35,10 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
     perplexity: { homeUrl: "https://www.perplexity.ai/", tabId: "polymind-perplexity" },
     mistral: { homeUrl: "https://chat.mistral.ai/", tabId: "polymind-mistral" },
     copilot: { homeUrl: "https://copilot.com/", tabId: "polymind-copilot" },
+    aistudio: {
+      homeUrl: "https://aistudio.google.com/prompts/new_chat",
+      tabId: "polymind-aistudio",
+    },
   };
   for (const id of CHATBOT_IDS) {
     assert.equal(CHATBOTS[id].id, id);
@@ -98,6 +103,28 @@ test("Mistral and Copilot support their current and legacy conversation paths", 
   assert.equal(isConversationUrl("copilot", "https://copilot.com/chat"), false);
   assert.equal(isConversationUrl("copilot", "https://copilot.com/"), false);
   assert.equal(isConversationUrl("copilot", "https://copilot.microsoft.com/chats/abc"), false);
+});
+
+test("AI Studio conversation URLs accept prompt routes and exclude new-chat routes", () => {
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/prompts/abc"), true);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/prompts/abc/"), true);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/app/prompts/abc"), true);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/u/0/prompts/abc"), true);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/prompts/new_chat"), false);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/prompts/new_chat/"), false);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/app/prompts/new_chat"), false);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/u/0/prompts/new_chat"), false);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/prompts/"), false);
+  assert.equal(isConversationUrl("aistudio", "https://aistudio.google.com/"), false);
+  assert.equal(isConversationUrl("aistudio", "https://evil.example/prompts/abc"), false);
+  assert.equal(
+    sameThread(
+      "aistudio",
+      "https://aistudio.google.com/prompts/abc?model=gemini",
+      "https://aistudio.google.com/prompts/abc#tail",
+    ),
+    true,
+  );
 });
 
 test("sameThread ignores query and hash but rejects different ids and origins", () => {

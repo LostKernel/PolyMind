@@ -10,6 +10,7 @@ export const CHATBOT_IDS = [
   "perplexity",
   "mistral",
   "copilot",
+  "aistudio",
 ] as const;
 
 export type ChatbotId = (typeof CHATBOT_IDS)[number];
@@ -100,6 +101,13 @@ export const CHATBOTS: Record<ChatbotId, ChatbotSpec> = {
     tabId: "polymind-copilot",
     conversationPath: /^\/(?:chat\/conversation|chats)\/[^/]+\/?$/,
   },
+  aistudio: {
+    id: "aistudio",
+    name: "Google AI Studio",
+    homeUrl: "https://aistudio.google.com/prompts/new_chat",
+    tabId: "polymind-aistudio",
+    conversationPath: /^(?:\/u\/\d+)?(?:\/app)?\/prompts\/(?!new_chat(?:\/|$))[^/]+\/?$/,
+  },
 };
 
 const ORIGINS: Record<ChatbotId, string> = {
@@ -114,6 +122,7 @@ const ORIGINS: Record<ChatbotId, string> = {
   perplexity: "https://www.perplexity.ai",
   mistral: "https://chat.mistral.ai",
   copilot: "https://copilot.com",
+  aistudio: "https://aistudio.google.com",
 };
 
 export function threadIdentity(id: ChatbotId, url: string): string | null {

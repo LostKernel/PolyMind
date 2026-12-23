@@ -201,6 +201,7 @@ test("login-gated sites treat login markers as authoritative over a visible comp
     "perplexity",
     "mistral",
     "copilot",
+    "aistudio",
   ]);
   for (const id of CHATBOT_IDS) {
     const config = extractConfig(buildProbeScript(id));
@@ -284,6 +285,17 @@ test("new site configs carry calibrated or researched selectors", () => {
       '[data-testid="sidebar-guest-sign-in-button"]',
     ),
   );
+
+  const aistudio = extractConfig(buildProbeScript("aistudio"));
+  assert.match(String(aistudio.composer), /textarea\.textarea\[formcontrolname="promptText"\]/);
+  assert.match(String(aistudio.send), /ms-run-button button\[type="submit"\]/);
+  assert.equal(aistudio.assistant, ".chat-turn-container.model");
+  assert.match(String(aistudio.assistantText), /ms-text-chunk ms-cmark-node\.cmark-node/);
+  assert.match(String(aistudio.assistantText), /ms-prompt-chunk:not\(:has\(ms-thought-chunk\)\)/);
+  assert.ok((aistudio.stopSelectors as string[]).includes("ms-stop-button"));
+  assert.match(String(aistudio.loginUrlPattern), /accounts\\\.google\\\.com/);
+  assert.ok((aistudio.loginSelectors as string[]).includes("#identifierId"));
+  assert.equal(aistudio.loginOverridesComposer, true);
 });
 
 test("assistant extraction can use an answer element directly as the message", () => {
@@ -379,6 +391,7 @@ test("ChatbotId union is covered by the adapter table", () => {
     "perplexity",
     "mistral",
     "copilot",
+    "aistudio",
   ];
   assert.deepEqual(ids, [...CHATBOT_IDS]);
   for (const id of ids) {

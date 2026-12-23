@@ -97,6 +97,9 @@ const COMMON_ERROR_TEXT =
 //   have not been exercised end-to-end.
 // - Copilot: official copilot.microsoft.com redirects to copilot.com; selectors are
 //   research-based because the calibration browser could not reach the site (unverified live).
+// - Google AI Studio: aistudio.google.com is Google-account login-gated; the calibration browser
+//   was redirected to the available-regions docs page, so its selectors are research-based
+//   (Angular web components) and have not been exercised end-to-end.
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -432,6 +435,45 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     errorSelectors: [...COMMON_ERROR_SELECTORS],
     rateLimitPatterns: `${COMMON_RATE_LIMIT}|daily limit`,
     errorPatterns: `${COMMON_ERROR_TEXT}|unable to respond`,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  aistudio: {
+    id: "aistudio",
+    name: "Google AI Studio",
+    homeUrl: "https://aistudio.google.com/prompts/new_chat",
+    conversationPath: "^(?:/u/\\d+)?(?:/app)?/prompts/(?!new_chat(?:/|$))[^/]+/?$",
+    composer:
+      'textarea.textarea[formcontrolname="promptText"], textarea.textarea[aria-label="Enter a prompt"], textarea.textarea[placeholder^="Start typing a prompt"], .prompt-box-container textarea.textarea, textarea[aria-label="Start typing a prompt"], textarea[aria-label="Type something or tab to choose an example prompt"], textarea[placeholder*="Start typing a prompt"], textarea.cdk-textarea-autosize',
+    send:
+      'ms-run-button button[type="submit"], button.ctrl-enter-submits.ms-button-primary[type="submit"], button.ctrl-enter-submits, button[mattooltipclass="run-button-tooltip"], button[aria-label*="Run"]',
+    assistant: ".chat-turn-container.model",
+    assistantText:
+      "ms-text-chunk ms-cmark-node.cmark-node, ms-prompt-chunk:not(:has(ms-thought-chunk)) ms-cmark-node.cmark-node",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: [
+      "ms-stop-button",
+      'ms-run-button button[type="button"]',
+      'button[aria-label*="Stop" i]',
+    ],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS, "form#captcha-form"],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern:
+      "(accounts\\.google\\.com|aistudio\\.google\\.com/.*(?:signin|sign-in|login))",
+    loginSelectors: [
+      "#identifierId",
+      'input[type="email"]',
+      'input[type="password"]',
+      'a[href*="accounts.google.com/ServiceLogin"]',
+      'button[data-testid*="signin"]',
+    ],
+    loginTextPattern:
+      "sign in to google ai studio|sign in to ai studio|sign in with google|choose an account|use your google account|welcome to google ai studio",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS, "ms-error-banner", ".error-banner"],
+    rateLimitPatterns: `${COMMON_RATE_LIMIT}|resource exhausted|model is overloaded`,
+    errorPatterns: `${COMMON_ERROR_TEXT}|failed to generate`,
     fillSettleMs: 300,
     afterSendMs: 800,
   },

@@ -31,6 +31,7 @@ PolyMind targets only these official provider websites:
 | `perplexity` | Perplexity | `https://www.perplexity.ai/` | `polymind-perplexity` |
 | `mistral` | Mistral | `https://chat.mistral.ai/` | `polymind-mistral` |
 | `copilot` | Copilot | `https://copilot.com/` | `polymind-copilot` |
+| `aistudio` | Google AI Studio | `https://aistudio.google.com/prompts/new_chat` | `polymind-aistudio` |
 
 See [Platform status](#platform-status) for which adapters have been live-verified; web chat UIs change frequently, so some newer adapters are best-effort until verified against your own logged-in browser session.
 
@@ -143,7 +144,7 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown`. Never sets `isError`. |
 | `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
 | `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
-| `ask_panel` | Ask 1–11 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–11 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
+| `ask_panel` | Ask 1–12 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–12 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
 
 ### Conversation behavior
 
@@ -180,7 +181,7 @@ Ask OpenCode to use the tools directly, or call the tools yourself from any MCP 
   - "Ask ChatGPT for two alternative approaches to caching this query, with trade-offs."
 - **Parallel panel:**
   - "Use `ask_panel` with Claude, ChatGPT, and Gemini to compare their answers to: what are the failure modes of this retry loop?"
-  - Any subset of up to 11 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
+  - Any subset of up to 12 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
 - **Follow-up in the same thread:**
   - "Ask Claude to expand on point 2." With the same OpenCode project and the tab still on the saved thread, PolyMind continues the conversation (`new_chat: false`, `new_chat_reason: "continued"`, `continued: true`).
 - **Project-change behavior:**
@@ -226,6 +227,7 @@ The state files contain no prompts, replies, credentials, or cookies. Delete the
   - **DeepSeek:** signed-in send and reply succeeded, and the `/a/chat/s/<id>` conversation URL was observed.
   - **Kimi, Grok, Perplexity, and Mistral:** the calibration browser was signed out. Each site rendered a composer while logged out, then opened a login modal, OAuth flow, or auth redirect on send. Composer/login markers were inspected live; logged-in reply selectors come from public adapter research and have **not** been exercised end-to-end.
   - **Copilot:** `copilot.microsoft.com` redirects to the official `copilot.com` site, but the calibration browser could not load it (`ERR_CONNECTION_CLOSED`). Its selectors are research-based and **unverified live**.
+  - **Google AI Studio:** the official `aistudio.google.com` app is Google-account login-gated, and the calibration browser was redirected to its available-regions documentation page. Its component selectors and `/prompts/<id>` conversation URLs are research-based and **unverified live**.
   - The classic selectors for Claude, ChatGPT, and Gemini were calibrated against live pages on 2026-12-22. If a site redesign breaks selectors, PolyMind reports `error`/`unknown` instead of guessing; update the site adapter and re-run the tests.
 - **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live chatbot session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
 - **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-26-intel` with Node.js 22 and 24 (see `.github/workflows/ci.yml`). The macOS runner is pinned to the Intel image because the `macos-latest` arm64 runner pool has had long queues; the Intel pool is separate and also free for public repositories.
