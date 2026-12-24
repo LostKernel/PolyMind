@@ -127,6 +127,8 @@ const COMMON_ERROR_TEXT =
 //   login-gated, and Grok and Perplexity showed verification challenges. Their transcript
 //   selectors remain research-based from public adapter configs and unverified live; README
 //   records the verification status.
+// - Suno: suno.com/chat was sign-in-gated on public access 2026-12-25; its Chat composer,
+//   send, and message selectors are research-based and unverified live.
 export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
   claude: {
     id: "claude",
@@ -525,6 +527,44 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     errorSelectors: [...COMMON_ERROR_SELECTORS, "ms-error-banner", ".error-banner"],
     rateLimitPatterns: `${COMMON_RATE_LIMIT}|resource exhausted|model is overloaded`,
     errorPatterns: `${COMMON_ERROR_TEXT}|failed to generate`,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
+  suno: {
+    id: "suno",
+    name: "Suno",
+    homeUrl: "https://suno.com/chat",
+    conversationPath: "^/chat/[^/]+/?$",
+    composer:
+      'textarea[placeholder*="chat" i], textarea[placeholder*="song" i], textarea[placeholder*="music" i], textarea[placeholder*="create" i], textarea[placeholder*="prompt" i], div[contenteditable="true"][role="textbox"], [data-lexical-editor="true"][contenteditable="true"], .ProseMirror[contenteditable="true"], textarea',
+    send: 'button[aria-label*="Send" i], button[aria-label*="Submit" i], button[data-testid*="send" i], button[data-testid*="submit" i], button[type="submit"]',
+    assistant:
+      '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant-message" i], [data-testid*="assistant" i], .chat-message-assistant, .chat-assistant, .assistant-message',
+    assistantText:
+      '[data-message-author-role="assistant"], [data-role="assistant"], [data-testid*="assistant-message" i], [data-testid*="assistant" i], .chat-message-assistant, .chat-assistant, .assistant-message',
+    user: '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], .chat-message-user, .chat-user, .user-message',
+    userText:
+      '[data-message-author-role="user"], [data-role="user"], [data-testid*="user-message" i], .chat-message-user, .chat-user, .user-message',
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: ['button[aria-label*="Stop" i]', 'button[data-testid*="stop" i]'],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS, "form#captcha-form", ".cf-turnstile"],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern:
+      "(suno\\.com/(?:auth|login|signin|sign-in|signup|sign-up)|accounts\\.suno\\.com|auth\\.suno\\.com)",
+    loginSelectors: [
+      'input[type="email"]',
+      'input[type="password"]',
+      'button[data-testid*="signin" i]',
+      'a[href*="sign-in"]',
+      'a[href*="login"]',
+    ],
+    loginTextPattern:
+      "sign in to suno|log in to suno|continue with google|continue with apple|continue with discord|continue with microsoft|sign in|log in|sign up",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS, ".error-message"],
+    rateLimitPatterns: `${COMMON_RATE_LIMIT}|out of credits|not enough credits|insufficient credits|credits? (?:exhausted|depleted)|upgrade to (?:pro|premier)|daily limit`,
+    errorPatterns: `${COMMON_ERROR_TEXT}|generation failed|failed to generate|could not generate`,
     fillSettleMs: 300,
     afterSendMs: 800,
   },

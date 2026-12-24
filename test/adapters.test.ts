@@ -641,6 +641,7 @@ test("login-gated sites treat login markers as authoritative over a visible comp
     "mistral",
     "copilot",
     "aistudio",
+    "suno",
   ]);
   for (const id of CHATBOT_IDS) {
     const config = extractConfig(buildProbeScript(id));
@@ -737,6 +738,48 @@ test("new site configs carry calibrated or researched selectors", () => {
   assert.equal(aistudio.loginOverridesComposer, true);
 });
 
+test("Suno config uses research-based chat selectors and login gating", () => {
+  const suno = extractConfig(buildProbeScript("suno"));
+  assert.equal(suno.name, "Suno");
+  assert.equal(suno.homeUrl, "https://suno.com/chat");
+  assert.equal(suno.conversationPath, "^/chat/[^/]+/?$");
+  assert.match(String(suno.composer), /textarea\[placeholder\*="chat" i\]/);
+  assert.match(String(suno.composer), /\[contenteditable="true"\]\[role="textbox"\]/);
+  assert.match(String(suno.send), /button\[aria-label\*="Send" i\]/);
+  assert.match(String(suno.send), /button\[type="submit"\]/);
+  assert.match(String(suno.assistant), /data-message-author-role="assistant"/);
+  assert.equal(suno.assistantText, suno.assistant);
+  assert.match(String(suno.user), /data-message-author-role="user"/);
+  assert.equal(suno.userText, suno.user);
+  assert.equal(suno.fallbackToMessageText, false);
+  assert.equal(suno.loginOverridesComposer, true);
+  assert.match(String(suno.loginUrlPattern), /suno\\\.com/);
+  assert.ok((suno.stopSelectors as string[]).some((selector) => selector.includes("Stop")));
+  assert.match(String(suno.rateLimitPatterns), /not enough credits/i);
+});
+
+test("Suno config extracts text chat messages with research-based selectors", async () => {
+  const user = el("div", {
+    attrs: { "data-message-author-role": "user" },
+    text: "Write a folk song about a bridge",
+  });
+  const assistant = el(
+    "div",
+    { attrs: { "data-message-author-role": "assistant" } },
+    el("div", { classes: ["markdown"], text: "Lyrics: ...\n\nStyle: acoustic folk" }),
+  );
+  const doc = new FakeDocument({
+    href: "https://suno.com/chat/abc",
+    children: [user, assistant, el("textarea")],
+  });
+  const snap = await runTranscriptInFakeDom("suno", doc);
+  assert.equal(snap.ready, true);
+  assert.deepEqual(snap.messages, [
+    { role: "user", text: "Write a folk song about a bridge" },
+    { role: "assistant", text: "Lyrics: ...\n\nStyle: acoustic folk" },
+  ]);
+});
+
 test("assistant extraction can use an answer element directly as the message", () => {
   const poll = buildPollScript("perplexity");
   assert.match(poll, /typeof message\.matches === "function"/);
@@ -831,6 +874,7 @@ test("ChatbotId union is covered by the adapter table", () => {
     "mistral",
     "copilot",
     "aistudio",
+    "suno",
   ];
   assert.deepEqual(ids, [...CHATBOT_IDS]);
   for (const id of ids) {
