@@ -112,6 +112,7 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
     "mistral",
     "copilot",
     "aistudio",
+    "suno",
   ]) {
     assert.match(
       readme,
@@ -191,9 +192,11 @@ test("README lists every tool, chatbot, state locations, and honest platform sta
     "Mistral",
     "Copilot",
     "Google AI Studio",
+    "Suno",
   ]) {
     assert.ok(readme.includes(chatbot), `README must mention ${chatbot}`);
   }
+  assert.match(readme, /\*\*Suno:\*\*.*unverified live/i);
   assert.match(readme, /new_chat/);
   assert.match(readme, /temporary.*read tab|read tab.*temporary/i);
   assert.match(readme, /untrusted external content/i);
