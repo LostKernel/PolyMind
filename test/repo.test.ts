@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CHATBOT_IDS } from "../src/chatbots.js";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 
@@ -120,6 +121,17 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
       `${id} must be marked experimental`,
     );
   }
+});
+
+test("README panel limits match the chatbot roster", async () => {
+  const readme = await readRepoFile("README.md");
+  const count = CHATBOT_IDS.length;
+  const dash = "\u2013";
+  assert.equal(count, 13);
+  assert.ok(readme.includes(`Ask 1${dash}${count} unique chatbots`));
+  assert.ok(readme.includes(`\`chatbots\` (1${dash}${count} unique ids)`));
+  assert.ok(readme.includes(`up to ${count} unique chatbots`));
+  assert.doesNotMatch(readme, /1\u201312 unique|up to 12 unique/i);
 });
 
 test("package metadata is prepared for npm as polymind-mcp", async () => {

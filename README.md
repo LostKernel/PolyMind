@@ -186,7 +186,7 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
 | `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
 | `read_transcript` | Read an existing conversation transcript by URL without sending a prompt. Uses a temporary grouped read tab that is closed afterward and never changes saved state or the dedicated working tab. | `chatbot`, `conversation_url` (1–2048 chars; must be a conversation URL for that chatbot), optional `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, url, title, messages: [{ role, text }], message_count, truncated, original_chars, elapsed_ms, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
-| `ask_panel` | Ask 1–12 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–12 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
+| `ask_panel` | Ask 1–13 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–13 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
 
 ### Conversation behavior
 
@@ -226,7 +226,7 @@ Ask OpenCode to use the tools directly, or call the tools yourself from any MCP 
   - "Ask ChatGPT for two alternative approaches to caching this query, with trade-offs."
 - **Parallel panel:**
   - "Use `ask_panel` with Claude, ChatGPT, and Gemini to compare their answers to: what are the failure modes of this retry loop?"
-  - Any subset of up to 12 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
+  - Any subset of up to 13 unique chatbots can be queried concurrently; one bot needing sign-in or hitting a challenge does not stop the others, and the result is `partial`.
 - **Read an existing conversation:**
   - "Read the transcript of this conversation URL with `read_transcript`." PolyMind opens a temporary read tab for that URL, returns the ordered messages, closes the tab, and leaves saved project state and the dedicated working tab unchanged. No prompt is sent.
 - **Follow-up in the same thread:**
