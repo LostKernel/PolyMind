@@ -22,6 +22,7 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
     "mistral",
     "copilot",
     "aistudio",
+    "suno",
   ]);
   const expected: Record<(typeof CHATBOT_IDS)[number], { homeUrl: string; tabId: string }> = {
     claude: { homeUrl: "https://claude.ai/new", tabId: "polymind-claude" },
@@ -39,6 +40,7 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
       homeUrl: "https://aistudio.google.com/prompts/new_chat",
       tabId: "polymind-aistudio",
     },
+    suno: { homeUrl: "https://suno.com/chat", tabId: "polymind-suno" },
   };
   for (const id of CHATBOT_IDS) {
     assert.equal(CHATBOTS[id].id, id);
@@ -103,6 +105,23 @@ test("Mistral and Copilot support their current and legacy conversation paths", 
   assert.equal(isConversationUrl("copilot", "https://copilot.com/chat"), false);
   assert.equal(isConversationUrl("copilot", "https://copilot.com/"), false);
   assert.equal(isConversationUrl("copilot", "https://copilot.microsoft.com/chats/abc"), false);
+});
+
+test("Suno chat conversation URLs require a slug under suno.com", () => {
+  assert.equal(isConversationUrl("suno", "https://suno.com/chat/abc"), true);
+  assert.equal(isConversationUrl("suno", "https://suno.com/chat/abc/"), true);
+  assert.equal(isConversationUrl("suno", "https://suno.com/chat"), false);
+  assert.equal(isConversationUrl("suno", "https://suno.com/chat/"), false);
+  assert.equal(isConversationUrl("suno", "https://suno.com/"), false);
+  assert.equal(isConversationUrl("suno", "https://evil.example/chat/abc"), false);
+  assert.equal(
+    sameThread("suno", "https://suno.com/chat/abc?x=1#tail", "https://suno.com/chat/abc"),
+    true,
+  );
+  assert.equal(
+    sameThread("suno", "https://suno.com/chat/one", "https://suno.com/chat/two"),
+    false,
+  );
 });
 
 test("AI Studio conversation URLs accept prompt routes and exclude new-chat routes", () => {

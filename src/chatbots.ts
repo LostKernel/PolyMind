@@ -11,6 +11,7 @@ export const CHATBOT_IDS = [
   "mistral",
   "copilot",
   "aistudio",
+  "suno",
 ] as const;
 
 export type ChatbotId = (typeof CHATBOT_IDS)[number];
@@ -108,6 +109,13 @@ export const CHATBOTS: Record<ChatbotId, ChatbotSpec> = {
     tabId: "polymind-aistudio",
     conversationPath: /^(?:\/u\/\d+)?(?:\/app)?\/prompts\/(?!new_chat(?:\/|$))[^/]+\/?$/,
   },
+  suno: {
+    id: "suno",
+    name: "Suno",
+    homeUrl: "https://suno.com/chat",
+    tabId: "polymind-suno",
+    conversationPath: /^\/chat\/[^/]+\/?$/,
+  },
 };
 
 const ORIGINS: Record<ChatbotId, string> = {
@@ -123,6 +131,7 @@ const ORIGINS: Record<ChatbotId, string> = {
   mistral: "https://chat.mistral.ai",
   copilot: "https://copilot.com",
   aistudio: "https://aistudio.google.com",
+  suno: "https://suno.com",
 };
 
 export function threadIdentity(id: ChatbotId, url: string): string | null {
