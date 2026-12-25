@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ChatbotState } from "../src/state.js";
+import { CHATBOT_IDS, type ChatbotId } from "../src/chatbots.js";
+import { getControlMetadata, type ControlMetadata } from "../src/controls.js";
 import { startHarness, textOf, type TestHarness } from "./helpers.js";
 
 const CLAUDE_HOME = "https://claude.ai/new";
@@ -81,6 +83,7 @@ interface ListChatbotsResult {
     tab_open: boolean;
     status: string;
     hint: string;
+    controls: ControlMetadata;
   }>;
 }
 
@@ -151,6 +154,40 @@ function callsOf(calls: Array<Record<string, unknown>>, kind: string, marker?: s
   );
 }
 
+function controlsOk(): Record<string, unknown> {
+  return { json: { ok: true, applied: ["model", "thinking"] } };
+}
+
+function controlsFailure(
+  reason: string,
+  control: string,
+  detail = "Target not found.",
+): Record<string, unknown> {
+  return { json: { ok: false, reason, control, detail } };
+}
+
+function executeMarkers(calls: Array<Record<string, unknown>>): string[] {
+  return calls
+    .filter((call) => call.kind === "execute")
+    .map((call) => String(call.marker));
+}
+
+function assertAllControls(data: ListChatbotsResult): void {
+  assert.equal(data.chatbots.length, CHATBOT_IDS.length);
+  for (const bot of data.chatbots) {
+    assert.deepEqual(
+      bot.controls,
+      getControlMetadata(bot.id as ChatbotId),
+      `controls metadata for ${bot.id}`,
+    );
+  }
+}
+
+async function assertNoLockDir(h: TestHarness): Promise<void> {
+  const stat = await fs.stat(path.join(h.stateDir, "locks")).catch(() => null);
+  assert.equal(stat, null, "preflight failure must not create a lock directory");
+}
+
 test("tool listing exposes five tools, schema limits, and safety instructions", async () => {
   const h = await startHarness();
   try {
@@ -195,6 +232,16 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
       "aistudio",
       "suno",
     ]);
+    assert.ok(askSchema.properties.model, "ask_chatbot schema should expose model");
+    assert.equal(askSchema.properties.model.minLength, 1);
+    assert.equal(askSchema.properties.model.maxLength, 100);
+    assert.ok(askSchema.properties.thinking, "ask_chatbot schema should expose thinking");
+    assert.deepEqual(askSchema.properties.thinking.enum, ["off", "low", "medium", "high"]);
+    assert.ok(!("model" in (panelSchema.properties ?? {})), "ask_panel has no top-level model yet");
+    assert.ok(
+      !("thinking" in (panelSchema.properties ?? {})),
+      "ask_panel has no top-level thinking yet",
+    );
 
     assert.ok(panelSchema.properties);
     assert.equal(panelSchema.properties.prompt.maxLength, 30000);
@@ -219,10 +266,19 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
     assert.match(instructions, /project/i);
     assert.match(instructions, /read_transcript/);
     assert.match(instructions, /transcript/i);
-    for (const name of ["Qwen", "Z.ai", "DeepSeek", "Kimi", "Grok", "Perplexity", "Mistral", "Copilot", "Google AI Studio", "Suno"]) {
+    for (const name of ["Qwen", "Z.ai", "DeepSeek", "Kimi", "Kimi AI", "Grok", "Perplexity", "Mistral", "Copilot", "Google AI Studio", "Suno"]) {
       assert.ok(instructions.includes(name), `instructions should mention ${name}`);
     }
     assert.match(instructions, /up to 14 unique chatbots/i);
+    assert.match(instructions, /MODEL AND THINKING/);
+    assert.match(instructions, /list_chatbots/);
+    assert.match(instructions, /model/);
+    assert.match(instructions, /thinking/);
+    assert.match(instructions, /omit/i);
+    assert.match(instructions, /stronger/i);
+    assert.match(instructions, /complex/i);
+    assert.match(instructions, /faster/i);
+    assert.match(instructions, /simple/i);
   } finally {
     await h.close();
   }
@@ -308,6 +364,446 @@ test("list_chatbots maps ready, login, challenge, not_open, and unknown", async 
     assert.equal(byId2.get("chatgpt")?.status, "unknown");
     assert.equal(byId2.get("gemini")?.status, "not_open");
     assert.equal(byId2.get("gemini")?.tab_open, false);
+  } finally {
+    await h.close();
+  }
+});
+
+test("list_chatbots includes controls metadata in every branch", async () => {
+  // Disconnected branch: no execute calls at all.
+  {
+    const h = await startHarness({
+      browse: {
+        status: { connected: false, nextStep: "Run browse serve and pair the extension." },
+        tabs: [],
+      },
+    });
+    try {
+      const { data } = await h.callJson<ListChatbotsResult>("list_chatbots");
+      assertAllControls(data);
+      for (const bot of data.chatbots) assert.equal(bot.status, "browser_disconnected");
+      const calls = await h.readBrowseCalls();
+      assert.equal(callsOf(calls, "execute").length, 0);
+    } finally {
+      await h.close();
+    }
+  }
+
+  // Tabs-list error branch (unknown): a non-array tabs payload makes the
+  // fake browse CLI fail the tabs command, exercising the catch branch.
+  {
+    const h = await startHarness({
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: {},
+      },
+    });
+    try {
+      const { data } = await h.callJson<ListChatbotsResult>("list_chatbots");
+      assert.equal(data.browser_connected, true);
+      assertAllControls(data);
+      for (const bot of data.chatbots) assert.equal(bot.status, "unknown");
+      const calls = await h.readBrowseCalls();
+      assert.equal(callsOf(calls, "execute").length, 0);
+    } finally {
+      await h.close();
+    }
+  }
+
+  // Ready / login / challenge / unknown-probe-state / probe-failure / not_open.
+  {
+    const h = await startHarness({
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: [
+          tab("101", "polymind-claude", CLAUDE_THREAD),
+          tab("102", "polymind-chatgpt", CHATGPT_HOME),
+          tab("103", "polymind-gemini", GEMINI_HOME),
+          tab("104", "polymind-grok", "https://grok.com/"),
+          tab("105", "polymind-perplexity", "https://www.perplexity.ai/"),
+        ],
+        responsesByTab: {
+          "101": { POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })] },
+          "102": {
+            POLYMIND_PROBE: [
+              probe({ state: "login_required", url: "https://chatgpt.com/auth/login", title: "Log in" }),
+            ],
+          },
+          "103": {
+            POLYMIND_PROBE: [probe({ state: "bot_challenge", url: GEMINI_HOME, title: "Just a moment" })],
+          },
+          "104": { POLYMIND_PROBE: [probe({ state: "something_else", url: "https://grok.com/" })] },
+          "105": { POLYMIND_PROBE: [{ exitCode: 1, stderr: "Error: probe exploded\n" }] },
+        },
+      },
+    });
+    try {
+      const { data } = await h.callJson<ListChatbotsResult>("list_chatbots");
+      assertAllControls(data);
+      const byId = new Map(data.chatbots.map((bot) => [bot.id, bot]));
+      assert.equal(byId.get("claude")?.status, "ready");
+      assert.equal(byId.get("chatgpt")?.status, "login_required");
+      assert.equal(byId.get("gemini")?.status, "bot_challenge");
+      assert.equal(byId.get("grok")?.status, "unknown");
+      assert.equal(byId.get("perplexity")?.status, "unknown");
+      assert.equal(byId.get("qwen")?.status, "not_open");
+      // Exactly one probe per open tab; metadata must not add execute calls.
+      const calls = await h.readBrowseCalls();
+      assert.equal(callsOf(calls, "execute", "POLYMIND_PROBE").length, 5);
+      assert.equal(callsOf(calls, "execute").length, 5);
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("ask_chatbot rejects invalid or unsupported controls before browsing", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const cases: Array<{ chatbot: string; controls: Record<string, unknown> }> = [
+      { chatbot: "claude", controls: { model: "no-such-model" } },
+      { chatbot: "claude", controls: { model: "Sonnet 5.6" } },
+      { chatbot: "chatgpt", controls: { model: "some-model" } },
+      { chatbot: "gemini", controls: { thinking: "high" } },
+      { chatbot: "claude", controls: { thinking: "off" } },
+      { chatbot: "qwen", controls: { model: "qwen3.7-plus", thinking: "low" } },
+      { chatbot: "zai", controls: { thinking: "high" } },
+      { chatbot: "suno", controls: { model: "some-model" } },
+    ];
+    for (const testCase of cases) {
+      const { data, isError } = await h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: testCase.chatbot, prompt: "Hello", ...testCase.controls },
+        { sessionID: "ses_1" },
+      );
+      assert.equal(isError, true, `${testCase.chatbot} ${JSON.stringify(testCase.controls)}`);
+      assert.equal(data.status, "error");
+      assert.ok(data.message && data.message.length > 0, `message for ${testCase.chatbot}`);
+      assert.ok(data.hint && data.hint.length > 0, `hint for ${testCase.chatbot}`);
+      assert.match(data.hint ?? "", /list_chatbots|omit/i);
+    }
+    const calls = await h.readBrowseCalls();
+    assert.equal(calls.length, 0, `expected zero browse calls, got ${JSON.stringify(calls.map((c) => c.kind))}`);
+    for (const id of CHATBOT_IDS) {
+      assert.equal(await h.readState(id), null, `no state file for ${id}`);
+    }
+    await assertNoLockDir(h);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot applies model then thinking before send", async () => {
+  const prompt = "UniquePromptControls123";
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        POLYMIND_CONTROLS: [controlsOk()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt, model: "sonnet-5.6", thinking: "high" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    assert.equal(data.url, CLAUDE_THREAD);
+
+    const calls = await h.readBrowseCalls();
+    assert.deepEqual(executeMarkers(calls), [
+      "POLYMIND_PROBE",
+      "POLYMIND_CONTROLS",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+    const controlCalls = callsOf(calls, "execute", "POLYMIND_CONTROLS");
+    assert.equal(controlCalls.length, 1);
+    const stdin = String(controlCalls[0].stdin ?? "");
+    assert.ok(stdin.includes("POLYMIND_CONTROLS"));
+    assert.ok(stdin.includes("Sonnet 5.6"), "controls stdin should carry the model label");
+    assert.ok(stdin.includes("High"), "controls stdin should carry the thinking label");
+    assert.ok(!stdin.includes(prompt), "controls stdin must not contain the prompt");
+    assert.equal(controlCalls[0].stateAtCall, null);
+    const sendCall = callsOf(calls, "execute", "POLYMIND_SEND")[0];
+    assert.equal((sendCall.stateAtCall as ChatbotState).thread_url, null);
+    assert.equal((sendCall.stateAtCall as ChatbotState).project_key, "opencode:proj_1");
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_chatbot omits controls entirely when settings are absent", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [],
+      responses: {
+        POLYMIND_PROBE: [probe()],
+        // A controls fixture exists but must never be used without settings.
+        POLYMIND_CONTROLS: [controlsOk()],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Say hello" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.status, "ok");
+    const calls = await h.readBrowseCalls();
+    assert.equal(callsOf(calls, "execute", "POLYMIND_CONTROLS").length, 0);
+    assert.deepEqual(executeMarkers(calls), [
+      "POLYMIND_PROBE",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("control result failures never send or poll", async () => {
+  const failures: Array<{ reason: string; control: string }> = [
+    { reason: "not_found", control: "model" },
+    { reason: "ambiguous", control: "thinking" },
+    { reason: "verification_failed", control: "model" },
+    { reason: "invalid_recipe", control: "thinking" },
+  ];
+  for (const failureCase of failures) {
+    const h = await startHarness({
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: [],
+        responses: {
+          POLYMIND_PROBE: [probe()],
+          POLYMIND_CONTROLS: [controlsFailure(failureCase.reason, failureCase.control)],
+          POLYMIND_SEND: [send()],
+          POLYMIND_POLL: finalPolls(),
+        },
+      },
+    });
+    try {
+      const { data, isError } = await h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: "claude", prompt: "Hello", model: "sonnet-5.6", thinking: "high" },
+        { sessionID: "ses_1" },
+      );
+      assert.equal(isError, true, failureCase.reason);
+      assert.equal(data.status, "error", failureCase.reason);
+      assert.match(data.message ?? "", /not sent/i);
+      assert.ok(
+        (data.message ?? "").includes(failureCase.reason),
+        `message should mention ${failureCase.reason}: ${data.message}`,
+      );
+      assert.ok(
+        (data.message ?? "").includes(failureCase.control),
+        `message should mention ${failureCase.control}: ${data.message}`,
+      );
+      assert.match(data.hint ?? "", /open_chatbot|omit/i);
+      assert.equal(data.continued, false);
+      const calls = await h.readBrowseCalls();
+      assert.equal(callsOf(calls, "execute", "POLYMIND_CONTROLS").length, 1);
+      assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+      assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 0);
+      assert.equal(await h.readState("claude"), null, "no state save after control failure");
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("control timeouts never send or poll", async () => {
+  const scenarios: Array<{ entry: Record<string, unknown>; status: string }> = [
+    { entry: { exitCode: 1, stderr: "Error: timed out\n" }, status: "timeout" },
+    { entry: { exitCode: 1, stderr: "Error: boom\n" }, status: "error" },
+  ];
+  for (const scenario of scenarios) {
+    const h = await startHarness({
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: [],
+        responses: {
+          POLYMIND_PROBE: [probe()],
+          POLYMIND_CONTROLS: [scenario.entry],
+          POLYMIND_SEND: [send()],
+          POLYMIND_POLL: finalPolls(),
+        },
+      },
+    });
+    try {
+      const { data, isError } = await h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: "claude", prompt: "Hello", model: "sonnet-5.6" },
+        { sessionID: "ses_1" },
+      );
+      assert.equal(isError, true);
+      assert.equal(data.status, scenario.status);
+      assert.match(data.message ?? "", /not sent/i);
+      assert.match(data.hint ?? "", /retry|longer|omit/i);
+      const calls = await h.readBrowseCalls();
+      assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+      assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 0);
+      assert.equal(await h.readState("claude"), null);
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("continuation applies controls before clearing saved state", async () => {
+  // Failure: saved thread must survive untouched.
+  {
+    const h = await startHarness({
+      initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+        responses: {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+          POLYMIND_CONTROLS: [controlsFailure("not_found", "model")],
+          POLYMIND_SEND: [send({ url: CLAUDE_THREAD })],
+          POLYMIND_POLL: finalPolls("Follow-up answer."),
+        },
+      },
+    });
+    try {
+      const { data, isError } = await h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: "claude", prompt: "Follow up", model: "sonnet-5.6" },
+        { sessionID: "ses_1" },
+      );
+      assert.equal(isError, true);
+      assert.equal(data.status, "error");
+      assert.match(data.message ?? "", /not sent/i);
+      const calls = await h.readBrowseCalls();
+      const controlCall = callsOf(calls, "execute", "POLYMIND_CONTROLS")[0];
+      assert.equal((controlCall.stateAtCall as ChatbotState).thread_url, CLAUDE_THREAD);
+      assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+      assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+      assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 0);
+    } finally {
+      await h.close();
+    }
+  }
+
+  // Success: PROBE, CONTROLS, SEND, POLL with state cleared only at send.
+  {
+    const h = await startHarness({
+      initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+      browse: {
+        status: { connected: true, nextStep: null },
+        tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+        responses: {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [
+            send({ url: CLAUDE_THREAD, baseline_count: 2, baseline_text: "Earlier answer." }),
+          ],
+          POLYMIND_POLL: [
+            snapshot({ assistant_text: "Follow-up answer.", count: 3 }),
+            snapshot({ assistant_text: "Follow-up answer.", count: 3 }),
+          ],
+        },
+      },
+    });
+    try {
+      const { data, isError } = await h.callJson<AskResult>(
+        "ask_chatbot",
+        { chatbot: "claude", prompt: "Follow up", thinking: "high" },
+        { sessionID: "ses_1" },
+      );
+      assert.equal(isError, false);
+      assert.equal(data.status, "ok");
+      assert.equal(data.continued, true);
+      const calls = await h.readBrowseCalls();
+      assert.deepEqual(executeMarkers(calls), [
+        "POLYMIND_PROBE",
+        "POLYMIND_CONTROLS",
+        "POLYMIND_SEND",
+        "POLYMIND_POLL",
+        "POLYMIND_POLL",
+      ]);
+      const controlCall = callsOf(calls, "execute", "POLYMIND_CONTROLS")[0];
+      assert.equal((controlCall.stateAtCall as ChatbotState).thread_url, CLAUDE_THREAD);
+      const sendCall = callsOf(calls, "execute", "POLYMIND_SEND")[0];
+      assert.equal((sendCall.stateAtCall as ChatbotState).thread_url, null);
+      assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+    } finally {
+      await h.close();
+    }
+  }
+});
+
+test("fresh-chat navigation keeps existing state-clear ordering before controls", async () => {
+  const h = await startHarness({
+    initialStates: { claude: savedState("opencode:proj_1", CLAUDE_THREAD) },
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [tab("101", "polymind-claude", CLAUDE_THREAD)],
+      responses: {
+        POLYMIND_PROBE: [probe({ url: CLAUDE_THREAD })],
+        POLYMIND_CONTROLS: [controlsFailure("verification_failed", "thinking")],
+        POLYMIND_SEND: [send()],
+        POLYMIND_POLL: finalPolls(),
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<AskResult>(
+      "ask_chatbot",
+      { chatbot: "claude", prompt: "Start fresh", new_chat: true, thinking: "high" },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.status, "error");
+    assert.match(data.message ?? "", /not sent/i);
+    assert.equal(data.continued, false);
+    assert.equal(data.new_chat, true);
+
+    const calls = await h.readBrowseCalls();
+    const relevant = calls.filter(
+      (call) =>
+        call.kind === "navigate" ||
+        (call.kind === "execute" &&
+          (call.marker === "POLYMIND_PROBE" ||
+            call.marker === "POLYMIND_CONTROLS" ||
+            call.marker === "POLYMIND_SEND" ||
+            call.marker === "POLYMIND_POLL")),
+    );
+    assert.deepEqual(
+      relevant.map((call) => (call.kind === "navigate" ? "NAVIGATE" : String(call.marker))),
+      ["POLYMIND_PROBE", "NAVIGATE", "POLYMIND_CONTROLS"],
+    );
+    const controlCall = callsOf(calls, "execute", "POLYMIND_CONTROLS")[0];
+    assert.equal((controlCall.stateAtCall as ChatbotState).thread_url, null);
+    assert.equal((await h.readState("claude"))?.thread_url, null);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+    assert.equal(callsOf(calls, "execute", "POLYMIND_POLL").length, 0);
   } finally {
     await h.close();
   }

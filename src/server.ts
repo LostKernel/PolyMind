@@ -15,6 +15,16 @@ import {
 } from "./adapters.js";
 import { BrowseClient, BrowseError } from "./browse.js";
 import { CHATBOTS, CHATBOT_IDS, isConversationUrl, sameThread, type ChatbotId } from "./chatbots.js";
+import {
+  buildApplyControlsScript,
+  getControlMetadata,
+  THINKING_LEVELS,
+  validateControlSelection,
+  type ApplyControlsResult,
+  type ControlMetadata,
+  type ControlSelection,
+  type ResolvedControlSelection,
+} from "./controls.js";
 import { LockTimeoutError, withChatbotLock } from "./locks.js";
 import { resolveProjectIdentity, type ProjectIdentity } from "./opencode.js";
 import { readState, resolveStateDir, writeState, type ChatbotState } from "./state.js";
@@ -67,6 +77,7 @@ const URL_CAPTURE_INTERVAL_MS = 200;
 const URL_CHECK_TIMEOUT_MS = 5000;
 const URL_FAILURE_CHECK_TIMEOUT_MS = 3000;
 const NAVIGATE_TIMEOUT_MS = 45000;
+const APPLY_CONTROLS_TIMEOUT_MS = 20000;
 const TABS_TIMEOUT_MS = 45000;
 const HANDOFF_RESERVE_MS = 5000;
 const READ_CLEANUP_RESERVE_MS = 2000;
@@ -82,6 +93,8 @@ const HINT_DISCONNECTED_FALLBACK =
 const HINT_CHECK_TAB = "Call open_chatbot to inspect the tab and recover, then retry.";
 const HINT_SEND_ONCE =
   "Check the tab with open_chatbot before retrying; PolyMind will not resend the prompt automatically.";
+const HINT_CONTROLS_FAILED =
+  "Call open_chatbot to inspect the tab, update the site control catalog if its UI changed, or omit model/thinking and retry.";
 
 function formatNameList(names: readonly string[]): string {
   if (names.length <= 1) return names[0] ?? "";
@@ -100,6 +113,8 @@ const SERVER_INSTRUCTIONS = [
   `WORKFLOW: Use list_chatbots to inspect availability. Use open_chatbot when a site needs sign-in or a verification challenge. Use ask_chatbot for one chatbot and ask_panel to consult several in parallel (up to ${ASK_PANEL_MAX} unique chatbots; for example: design with one, implementation logic or review with another, alternatives with a third). Use read_transcript to read an existing conversation by conversation URL without sending a prompt or changing saved state. Send only prompt text you intend to share; PolyMind does not read files automatically.`,
   "",
   "CONVERSATIONS: Each chatbot has one shared tab and one web thread per project. PolyMind resolves the project from the OpenCode session unless a project argument is given. By default (new_chat omitted), a follow-up continues only when the saved project matches and the tab URL still matches the saved thread URL; switching projects or a different tab URL starts a new chat. Set new_chat true to force a fresh chat, or new_chat false to force continuation of the current tab thread. Results report new_chat, new_chat_reason, and continued.",
+  "",
+  "MODEL AND THINKING SELECTION: Inspect list_chatbots.controls on each entry to see which model ids and thinking levels a chatbot advertises. Choose stronger models and higher thinking for complex reasoning, coding, design, and analysis, and faster models and lower thinking for simple tasks. Pass only advertised model ids and normalized thinking levels to ask_chatbot model/thinking, omit both to leave the site's current selection unchanged, and use per-chatbot selections for ask_panel. Unsupported, unknown, or unverifiable controls fail closed before the prompt is sent.",
   "",
   "SEND-ONCE SEMANTICS: ask_chatbot/ask_panel submit the prompt exactly once and then read the reply with read-only polls. Poll timeouts or failures never resend the prompt. If a call times out or errors after sending, the conversation URL is still saved; check the tab with open_chatbot before deciding whether to retry. Login handoff is automatic only in ask_chatbot; ask_panel never hands off, and bot challenges always require open_chatbot.",
   "",
@@ -171,6 +186,7 @@ interface ListChatbotEntry {
   tab_open: boolean;
   status: "ready" | "login_required" | "bot_challenge" | "not_open" | "browser_disconnected" | "unknown";
   hint: string;
+  controls: ControlMetadata;
 }
 
 interface ListChatbotsResult {
@@ -526,6 +542,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
         tab_open: false,
         status: "browser_disconnected",
         hint: disconnectedHint,
+        controls: getControlMetadata(id),
       })),
     };
   }
@@ -546,6 +563,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
         tab_open: false,
         status: "unknown",
         hint,
+        controls: getControlMetadata(id),
       })),
     };
   }
@@ -563,6 +581,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
           tab_open: false,
           status: "not_open",
           hint: `Call open_chatbot with chatbot "${id}" to open it.`,
+          controls: getControlMetadata(id),
         };
       }
 
@@ -594,6 +613,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
             tab_open: true,
             status: probe.state,
             hint,
+            controls: getControlMetadata(id),
           };
         }
         return {
@@ -604,6 +624,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
           tab_open: true,
           status: "unknown",
           hint: `Probe returned an unexpected state. Call open_chatbot with chatbot "${id}" to inspect it.`,
+          controls: getControlMetadata(id),
         };
       } catch (err) {
         return {
@@ -614,6 +635,7 @@ async function listChatbots(rt: Runtime): Promise<ListChatbotsResult> {
           tab_open: true,
           status: "unknown",
           hint: `Probe failed: ${errorMessage(err)}. Call open_chatbot with chatbot "${id}" to inspect the tab.`,
+          controls: getControlMetadata(id),
         };
       }
     }),
@@ -744,6 +766,7 @@ interface AskOneParams {
   deadline: number;
   allowHandoff: boolean;
   skipStatusCheck: boolean;
+  controls?: ControlSelection;
 }
 
 async function askOne(rt: Runtime, params: AskOneParams): Promise<AskResult> {
@@ -757,6 +780,12 @@ async function askOne(rt: Runtime, params: AskOneParams): Promise<AskResult> {
     project_key: project.key,
     ...extra,
   });
+
+  const validation = validateControlSelection(chatbot, params.controls);
+  if (!validation.ok) {
+    return make({ status: "error", message: validation.message, hint: validation.hint });
+  }
+  const controlPlan = validation.selection;
 
   try {
     if (!skipStatusCheck) {
@@ -794,7 +823,7 @@ async function askOne(rt: Runtime, params: AskOneParams): Promise<AskResult> {
       });
     }
     return await withChatbotLock(rt.stateDir, chatbot, remaining, () =>
-      askLocked(rt, params, make),
+      askLocked(rt, params, make, controlPlan),
     );
   } catch (err) {
     if (err instanceof LockTimeoutError) {
@@ -816,6 +845,7 @@ async function askLocked(
   rt: Runtime,
   params: AskOneParams,
   make: (extra: Partial<AskResult>) => AskResult,
+  controlPlan: ResolvedControlSelection | null,
 ): Promise<AskResult> {
   const { chatbot, prompt, newChat, maxChars, project, deadline, allowHandoff } = params;
   const spec = CHATBOTS[chatbot];
@@ -862,7 +892,7 @@ async function askLocked(
 
   const failure = (
     err: unknown,
-    phase: "probe" | "navigate" | "send" | "poll",
+    phase: "probe" | "navigate" | "send" | "poll" | "controls",
     extra: Partial<AskResult> = {},
   ): AskResult => {
     const timeout = isTimeoutFailure(err);
@@ -870,7 +900,14 @@ async function askLocked(
     const status: AskStatus = disconnect ? "browser_disconnected" : timeout ? "timeout" : "error";
     let message: string;
     let hint: string;
-    if (phase === "send") {
+    if (phase === "controls") {
+      message = timeout
+        ? `Timed out while applying model/thinking selection to ${name}. The prompt was not sent.`
+        : `Failed to apply model/thinking selection to ${name}: ${errorMessage(err)}. The prompt was not sent.`;
+      hint = timeout
+        ? "Retry with a longer timeout_seconds, or omit model/thinking and retry."
+        : HINT_CONTROLS_FAILED;
+    } else if (phase === "send") {
       message = timeout
         ? `Timed out while sending the prompt to ${name}. It may or may not have been submitted.`
         : `Failed to send the prompt to ${name}: ${errorMessage(err)}`;
@@ -1037,6 +1074,68 @@ async function askLocked(
     }
   }
 
+  const applyControls = async (): Promise<AskResult | null> => {
+    if (controlPlan === null) return null;
+    const timeout = clampTimeout(deadline, rt.now(), APPLY_CONTROLS_TIMEOUT_MS);
+    if (timeout === null) {
+      return make({
+        ...decisionFields,
+        status: "timeout",
+        tab,
+        url: lastUrl,
+        continued: false,
+        message: `Timed out while applying model/thinking selection to ${name}. The prompt was not sent.`,
+        hint: "Retry with a longer timeout_seconds, or omit model/thinking and retry.",
+      });
+    }
+    let result: ApplyControlsResult;
+    try {
+      result = await rt.browse.execute<ApplyControlsResult>(
+        tab,
+        buildApplyControlsScript(controlPlan),
+        timeout,
+      );
+    } catch (err) {
+      return failure(err, "controls", {
+        ...decisionFields,
+        url: lastUrl,
+        continued: false,
+      });
+    }
+    if (result?.ok === true) return null;
+    const failureRecord =
+      result && typeof result === "object" ? (result as Record<string, unknown>) : {};
+    const rawReason = failureRecord.reason;
+    const reason =
+      rawReason === "not_found" ||
+      rawReason === "ambiguous" ||
+      rawReason === "verification_failed" ||
+      rawReason === "invalid_recipe"
+        ? rawReason
+        : "failed";
+    const rawControl = failureRecord.control;
+    const control: string =
+      rawControl === "model" || rawControl === "thinking"
+        ? rawControl
+        : (controlPlan.controls[0]?.control ?? "model");
+    const rawDetail =
+      typeof failureRecord.detail === "string" && failureRecord.detail.trim()
+        ? summarizeText(failureRecord.detail)
+        : null;
+    const message = rawDetail
+      ? `Could not apply ${control} selection to ${name} (${reason}): ${rawDetail} The prompt was not sent.`
+      : `Could not apply ${control} selection to ${name} (${reason}). The prompt was not sent.`;
+    return make({
+      ...decisionFields,
+      status: "error",
+      tab,
+      url: lastUrl,
+      continued: false,
+      message,
+      hint: HINT_CONTROLS_FAILED,
+    });
+  };
+
   if (deadline - rt.now() <= 0) {
     return make({
       ...decisionFields,
@@ -1046,6 +1145,12 @@ async function askLocked(
       message: `Timed out before sending the prompt to ${name}.`,
       hint: "Retry with a longer timeout_seconds.",
     });
+  }
+
+  const willNavigate = decision.startNew && tabExisted;
+  if (!willNavigate) {
+    const controlFailure = await applyControls();
+    if (controlFailure) return controlFailure;
   }
 
   try {
@@ -1062,7 +1167,7 @@ async function askLocked(
     });
   }
 
-  if (decision.startNew && tabExisted) {
+  if (willNavigate) {
     const navTimeout = clampTimeout(deadline, rt.now(), NAVIGATE_TIMEOUT_MS);
     if (navTimeout === null) {
       return make({
@@ -1086,6 +1191,8 @@ async function askLocked(
         continued: false,
       });
     }
+    const controlFailure = await applyControls();
+    if (controlFailure) return controlFailure;
   }
 
   const sendTimeout = clampTimeout(deadline, rt.now(), SEND_TIMEOUT_MS);
@@ -1983,6 +2090,8 @@ async function runPanel(
 
 const chatbotSchema = z.enum(CHATBOT_IDS);
 const promptSchema = z.string().min(1).max(30000);
+const modelSchema = z.string().min(1).max(100);
+const thinkingSchema = z.enum(THINKING_LEVELS);
 const projectSchema = z.string().min(1).max(512).optional();
 const newChatSchema = z.boolean().optional();
 const timeoutSchema = z.number().int().min(15).max(600).optional();
@@ -2003,7 +2112,7 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
     {
       title: "List chatbots",
       description:
-        `List availability for ${CHATBOT_NAME_LIST} in the user's browser. Checks browse connectivity and PolyMind tabs without opening or navigating tabs; probe failures degrade to unknown. Returns JSON with browser_connected, next_step, and per-chatbot status/hint.`,
+        `List availability for ${CHATBOT_NAME_LIST} in the user's browser. Checks browse connectivity and PolyMind tabs without opening or navigating tabs; probe failures degrade to unknown. Returns JSON with browser_connected, next_step, and per-chatbot status/hint plus controls metadata (advertised model ids and thinking levels) for every entry.`,
     },
     async () => toolResult(await listChatbots(rt), false),
   );
@@ -2034,7 +2143,7 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
     {
       title: "Ask one chatbot",
       description:
-        `Send a prompt once to one of ${CHATBOT_NAME_LIST} through its web UI, then poll for the reply. Continues the shared thread per project only when project and tab URL match the saved thread; new_chat omitted = automatic, true = force new chat, false = force continuation. Auto-handles login handoff but not bot challenges. Returns JSON with status, response, truncation metadata, URL, and new_chat/continued details; isError is true unless status is ok.`,
+        `Send a prompt once to one of ${CHATBOT_NAME_LIST} through its web UI, then poll for the reply. Continues the shared thread per project only when project and tab URL match the saved thread; new_chat omitted = automatic, true = force new chat, false = force continuation. Optional model (advertised id from list_chatbots.controls) and thinking (off/low/medium/high) are applied fail-closed before the prompt is sent: unsupported, unknown, or unverifiable controls return an error and the prompt is not sent. Omit both to leave the site selection unchanged. Auto-handles login handoff but not bot challenges. Returns JSON with status, response, truncation metadata, URL, and new_chat/continued details; isError is true unless status is ok.`,
       inputSchema: z.object({
         chatbot: chatbotSchema,
         prompt: promptSchema,
@@ -2042,6 +2151,8 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
         project: projectSchema,
         timeout_seconds: timeoutSchema,
         max_chars: maxCharsSchema,
+        model: modelSchema.optional(),
+        thinking: thinkingSchema.optional(),
       }),
     },
     async (args, ctx) => {
@@ -2051,6 +2162,13 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
         timeoutBudgetMs(args.timeout_seconds ?? DEFAULT_ASK_TIMEOUT_SECONDS, rt.askTimeoutMs);
       const sessionID = sessionIDFromContext(ctx);
       const project = await resolveProjectSafe(rt, args.project, sessionID, deadline);
+      const controls: ControlSelection | undefined =
+        args.model !== undefined || args.thinking !== undefined
+          ? {
+              ...(args.model !== undefined ? { model: args.model } : {}),
+              ...(args.thinking !== undefined ? { thinking: args.thinking } : {}),
+            }
+          : undefined;
       const result = await askOne(rt, {
         chatbot: args.chatbot,
         prompt: args.prompt,
@@ -2061,6 +2179,7 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
         deadline,
         allowHandoff: true,
         skipStatusCheck: false,
+        ...(controls !== undefined ? { controls } : {}),
       });
       return toolResult(result, result.status !== "ok");
     },

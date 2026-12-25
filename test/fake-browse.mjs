@@ -230,12 +230,14 @@ if (command === "navigate") {
 
 if (command === "execute") {
   const tabArg = getFlag("--tab") ?? "";
-  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL|POLYMIND_TRANSCRIPT|POLYMIND_URL)\s*\*\//.exec(stdin);
+  const markerMatch = /\/\*\s*(POLYMIND_PROBE|POLYMIND_SEND|POLYMIND_POLL|POLYMIND_TRANSCRIPT|POLYMIND_URL|POLYMIND_CONTROLS)\s*\*\//.exec(stdin);
   const marker = markerMatch ? markerMatch[1] : "UNKNOWN";
 
   const prepared = withState((state) => {
     const stateAtCall =
-      marker === "POLYMIND_SEND" ? readStateAtCall(state, tabArg) : undefined;
+      marker === "POLYMIND_SEND" || marker === "POLYMIND_CONTROLS"
+        ? readStateAtCall(state, tabArg)
+        : undefined;
     const entry = takeExecuteResponse(state, tabArg, marker);
     if (entry === undefined) {
       logEntry({
