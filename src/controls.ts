@@ -480,3 +480,412 @@ export function validateControlSelection(
 
   return { ok: true, selection: controls.length > 0 ? { controls } : null };
 }
+
+export type ApplyControlsFailureReason =
+  | "not_found"
+  | "ambiguous"
+  | "verification_failed"
+  | "invalid_recipe"
+  | "failed";
+
+export type ApplyControlsResult =
+  | { ok: true; applied: ControlKind[] }
+  | { ok: false; reason: ApplyControlsFailureReason; control: ControlKind; detail: string };
+
+export interface ControlPage {
+  evaluate<T>(callback: (arg: any) => T | Promise<T>, arg?: unknown): Promise<T>;
+  locator(selector: string): {
+    nth(index: number): {
+      click(options?: { timeout?: number }): Promise<void>;
+      hover(options?: { timeout?: number }): Promise<void>;
+    };
+  };
+  waitForTimeout(ms: number): Promise<void>;
+  keyboard?: { press(key: string): Promise<void> };
+}
+
+export async function applyControlsOnPage(
+  page: ControlPage,
+  plan: ResolvedControlSelection,
+): Promise<ApplyControlsResult> {
+  const MAX_ATTEMPTS = 25;
+  const POLL_MS = 100;
+  const ACTION_TIMEOUT_MS = 3000;
+
+  type ScanArg = {
+    selector: string;
+    labels: string[] | null;
+    textMatch: string;
+    attr: string | null;
+  };
+  type ScanMatch = { index: number; texts: string[]; attrValue: string | null };
+  type ScanResult = { invalid: boolean; matches: ScanMatch[] };
+  type VerifyStatus = "match" | "mismatch" | "invalid";
+  type ResolveResult =
+    | { ok: true; index: number }
+    | { ok: false; reason: ApplyControlsFailureReason; detail: string };
+
+  function normalize(value: unknown): string {
+    return String(value ?? "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+  }
+
+  function tokenContains(haystack: string, needle: string): boolean {
+    const normalizedNeedle = normalize(needle);
+    if (!normalizedNeedle) return false;
+    return ` ${normalize(haystack)} `.includes(` ${normalizedNeedle} `);
+  }
+
+  function failure(
+    reason: ApplyControlsFailureReason,
+    control: ControlKind,
+    detail: string,
+  ): ApplyControlsResult {
+    return { ok: false, reason, control, detail };
+  }
+
+  function errorDetail(error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    return message.length > 0 ? message : "page error";
+  }
+
+  async function scan(target: ControlTarget, attr?: string): Promise<ScanResult> {
+    const arg: ScanArg = {
+      selector: target.selector,
+      labels: target.labels ?? null,
+      textMatch: target.textMatch ?? "exact",
+      attr: attr ?? null,
+    };
+    const result = await page.evaluate((scanArg: ScanArg): ScanResult => {
+      const doc = (globalThis as any).document;
+      const getStyle = (globalThis as any).getComputedStyle;
+      function normalizeText(value: unknown): string {
+        return String(value ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
+      }
+      function containsToken(haystack: string, needle: string): boolean {
+        const normalizedNeedle = normalizeText(needle);
+        if (!normalizedNeedle) return false;
+        return ` ${normalizeText(haystack)} `.includes(` ${normalizedNeedle} `);
+      }
+      function isVisible(el: any): boolean {
+        try {
+          const rect = el.getBoundingClientRect();
+          if (!rect || rect.width <= 0 || rect.height <= 0) return false;
+          const style = getStyle(el);
+          return (
+            style.display !== "none" &&
+            style.visibility !== "hidden" &&
+            style.opacity !== "0"
+          );
+        } catch {
+          return false;
+        }
+      }
+      let nodes: any[];
+      try {
+        nodes = Array.from(doc.querySelectorAll(scanArg.selector));
+      } catch {
+        return { invalid: true, matches: [] };
+      }
+      const matches: ScanMatch[] = [];
+      for (let index = 0; index < nodes.length; index += 1) {
+        const el = nodes[index];
+        if (!isVisible(el)) continue;
+        const texts: string[] = [];
+        function pushText(value: unknown): void {
+          const normalized = normalizeText(value);
+          if (normalized) texts.push(normalized);
+        }
+        pushText(el.innerText || el.textContent || "");
+        let ariaLabel: unknown = null;
+        let title: unknown = null;
+        try {
+          ariaLabel =
+            typeof el.getAttribute === "function" ? el.getAttribute("aria-label") : null;
+        } catch {
+          ariaLabel = null;
+        }
+        if (ariaLabel == null) {
+          try {
+            ariaLabel = el.ariaLabel ?? null;
+          } catch {
+            ariaLabel = null;
+          }
+        }
+        pushText(ariaLabel);
+        try {
+          title = typeof el.getAttribute === "function" ? el.getAttribute("title") : null;
+        } catch {
+          title = null;
+        }
+        if (title == null) {
+          try {
+            title = el.title ?? null;
+          } catch {
+            title = null;
+          }
+        }
+        pushText(title);
+        if (scanArg.labels && scanArg.labels.length > 0) {
+          const labels = scanArg.labels;
+          const labelMatches = labels.some((label) =>
+            scanArg.textMatch === "token"
+              ? texts.some((text) => containsToken(text, label))
+              : texts.some((text) => text === normalizeText(label)),
+          );
+          if (!labelMatches) continue;
+        }
+        let attrValue: string | null = null;
+        if (scanArg.attr) {
+          try {
+            const raw =
+              typeof el.getAttribute === "function" ? el.getAttribute(scanArg.attr) : null;
+            attrValue = raw == null ? null : String(raw);
+          } catch {
+            attrValue = null;
+          }
+        }
+        matches.push({ index, texts, attrValue });
+      }
+      return { invalid: false, matches };
+    }, arg);
+    return result;
+  }
+
+  async function verifyOnce(verification: ControlVerification): Promise<VerifyStatus> {
+    const attr = verification.kind === "attr" ? verification.attr : undefined;
+    const scanned = await scan(verification.target, attr);
+    if (scanned.invalid) return "invalid";
+    const satisfying = scanned.matches.filter((match) => {
+      if (verification.kind === "attr") return match.attrValue === verification.equals;
+      return verification.labels.some((label) =>
+        match.texts.some((text) => tokenContains(text, label)),
+      );
+    });
+    return satisfying.length === 1 ? "match" : "mismatch";
+  }
+
+  async function pollVerify(verification: ControlVerification): Promise<VerifyStatus> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const status = await verifyOnce(verification);
+      if (status !== "mismatch") return status;
+      if (attempt < MAX_ATTEMPTS - 1) await page.waitForTimeout(POLL_MS);
+    }
+    return "mismatch";
+  }
+
+  async function resolveTarget(target: ControlTarget): Promise<ResolveResult> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const scanned = await scan(target);
+      if (scanned.invalid) {
+        return {
+          ok: false,
+          reason: "invalid_recipe",
+          detail: `Invalid selector for target "${target.selector}".`,
+        };
+      }
+      if (scanned.matches.length > 1) {
+        return {
+          ok: false,
+          reason: "ambiguous",
+          detail: `Ambiguous target "${target.selector}": ${scanned.matches.length} visible matches.`,
+        };
+      }
+      if (scanned.matches.length === 1) {
+        return { ok: true, index: scanned.matches[0]!.index };
+      }
+      if (attempt < MAX_ATTEMPTS - 1) await page.waitForTimeout(POLL_MS);
+    }
+    return {
+      ok: false,
+      reason: "not_found",
+      detail: `Target not found: "${target.selector}".`,
+    };
+  }
+
+  async function resolveChoose(
+    target: ControlTarget,
+    labels: string[],
+  ): Promise<ResolveResult> {
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      const scanned = await scan(target);
+      if (scanned.invalid) {
+        return {
+          ok: false,
+          reason: "invalid_recipe",
+          detail: `Invalid selector for target "${target.selector}".`,
+        };
+      }
+      const exactMatches = scanned.matches.filter((match) =>
+        labels.some((label) =>
+          match.texts.some((text) => text === normalize(label)),
+        ),
+      );
+      if (exactMatches.length > 1) {
+        return {
+          ok: false,
+          reason: "ambiguous",
+          detail: `Ambiguous option "${target.selector}" for labels "${labels.join('", "')}": ${exactMatches.length} visible matches.`,
+        };
+      }
+      if (exactMatches.length === 1) {
+        return { ok: true, index: exactMatches[0]!.index };
+      }
+      if (attempt < MAX_ATTEMPTS - 1) await page.waitForTimeout(POLL_MS);
+    }
+    return {
+      ok: false,
+      reason: "not_found",
+      detail: `Option not found for labels "${labels.join('", "')}" at "${target.selector}".`,
+    };
+  }
+
+  async function pressEscape(): Promise<void> {
+    try {
+      await page.keyboard?.press("Escape");
+    } catch {
+      // Best-effort only; never replace the primary result.
+    }
+  }
+
+  const applied: ControlKind[] = [];
+
+  for (const entry of plan.controls) {
+    const control = entry.control;
+    const recipe = entry.recipe;
+
+    let initial: VerifyStatus;
+    try {
+      initial = await verifyOnce(recipe.verify);
+    } catch (error) {
+      return failure("failed", control, errorDetail(error));
+    }
+    if (initial === "invalid") {
+      return failure(
+        "invalid_recipe",
+        control,
+        `Invalid verification selector "${recipe.verify.target.selector}".`,
+      );
+    }
+    if (initial === "match") {
+      applied.push(control);
+      continue;
+    }
+
+    let actionFailure: { reason: ApplyControlsFailureReason; detail: string } | null = null;
+    try {
+      for (const action of recipe.actions) {
+        if (action.kind === "choose") {
+          const resolved = await resolveChoose(action.target, action.labels);
+          if (!resolved.ok) {
+            actionFailure = { reason: resolved.reason, detail: resolved.detail };
+            break;
+          }
+          await page
+            .locator(action.target.selector)
+            .nth(resolved.index)
+            .click({ timeout: ACTION_TIMEOUT_MS });
+        } else {
+          const resolved = await resolveTarget(action.target);
+          if (!resolved.ok) {
+            actionFailure = { reason: resolved.reason, detail: resolved.detail };
+            break;
+          }
+          const located = page.locator(action.target.selector).nth(resolved.index);
+          if (action.kind === "click") {
+            await located.click({ timeout: ACTION_TIMEOUT_MS });
+          } else {
+            await located.hover({ timeout: ACTION_TIMEOUT_MS });
+          }
+        }
+      }
+    } catch (error) {
+      actionFailure = { reason: "failed", detail: errorDetail(error) };
+    }
+
+    await pressEscape();
+    if (actionFailure) {
+      return failure(actionFailure.reason, control, actionFailure.detail);
+    }
+
+    let polled: VerifyStatus;
+    try {
+      polled = await pollVerify(recipe.verify);
+    } catch (error) {
+      return failure("failed", control, errorDetail(error));
+    }
+    if (polled === "invalid") {
+      return failure(
+        "invalid_recipe",
+        control,
+        `Invalid verification selector "${recipe.verify.target.selector}".`,
+      );
+    }
+    if (polled !== "match") {
+      return failure(
+        "verification_failed",
+        control,
+        `Verification failed for ${control} control.`,
+      );
+    }
+    applied.push(control);
+  }
+
+  for (const entry of plan.controls) {
+    let status: VerifyStatus;
+    try {
+      status = await verifyOnce(entry.recipe.verify);
+    } catch (error) {
+      return failure("failed", entry.control, errorDetail(error));
+    }
+    if (status === "invalid") {
+      return failure(
+        "invalid_recipe",
+        entry.control,
+        `Invalid verification selector "${entry.recipe.verify.target.selector}".`,
+      );
+    }
+    if (status !== "match") {
+      return failure(
+        "verification_failed",
+        entry.control,
+        `Final verification failed for ${entry.control} control.`,
+      );
+    }
+  }
+
+  return { ok: true, applied };
+}
+
+function jsonLiteral(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/`/g, "\\u0060")
+    .replace(/\$/g, "\\u0024")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+export function buildApplyControlsScript(plan: ResolvedControlSelection): string {
+  if (!plan || !plan.controls || plan.controls.length === 0) {
+    throw new Error("buildApplyControlsScript requires at least one control.");
+  }
+  // tsx/esbuild may emit `__name(fn, "fn");` keepNames statements inside the
+  // serialized source; they are not defined in the target script or page
+  // context, so strip those statements to keep the script self-contained.
+  const serialized = applyControlsOnPage
+    .toString()
+    .replace(/__name\([A-Za-z_$][A-Za-z0-9_$]*,"[A-Za-z_$][A-Za-z0-9_$]*"\);?/g, "");
+  return `/* POLYMIND_CONTROLS */
+const PLAN = ${jsonLiteral(plan)};
+const applyControlsOnPage = ${serialized};
+return await applyControlsOnPage(page, PLAN);
+`;
+}

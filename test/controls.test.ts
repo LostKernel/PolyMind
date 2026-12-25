@@ -3,9 +3,14 @@ import assert from "node:assert/strict";
 import {
   CONTROL_STATUSES,
   THINKING_LEVELS,
+  applyControlsOnPage,
+  buildApplyControlsScript,
   getControlMetadata,
   validateControlSelection,
   type ChatbotId,
+  type ControlPage,
+  type ControlRecipe,
+  type ResolvedControlSelection,
 } from "../src/controls.js";
 import { CHATBOT_IDS } from "../src/chatbots.js";
 
@@ -361,4 +366,533 @@ test("resolved plan contains recipes and labels, never the raw model id", () => 
     assert.ok(control.recipe.actions.length > 0);
     assert.ok(control.recipe.verify);
   }
+});
+
+// --- Fake page/DOM helpers for the DOM control engine ---
+
+interface FakeNodeInit {
+  text?: string;
+  ariaLabel?: string;
+  title?: string;
+  attrs?: Record<string, string>;
+  visible?: boolean;
+}
+
+type FakeNode = {
+  innerText: string;
+  textContent: string;
+  visible: boolean;
+  attrs: Record<string, string>;
+  getAttribute(name: string): string | null;
+  setAttribute(name: string, value: string): void;
+  getBoundingClientRect(): { width: number; height: number };
+};
+
+function fakeNode(init: FakeNodeInit = {}): FakeNode {
+  const attrs: Record<string, string> = { ...(init.attrs ?? {}) };
+  if (init.ariaLabel !== undefined) attrs["aria-label"] = init.ariaLabel;
+  if (init.title !== undefined) attrs["title"] = init.title;
+  const node: FakeNode = {
+    innerText: init.text ?? "",
+    textContent: init.text ?? "",
+    visible: init.visible ?? true,
+    attrs,
+    getAttribute(name: string) {
+      return Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name]! : null;
+    },
+    setAttribute(name: string, value: string) {
+      attrs[name] = value;
+    },
+    getBoundingClientRect() {
+      return node.visible ? { width: 10, height: 10 } : { width: 0, height: 0 };
+    },
+  };
+  return node;
+}
+
+function setNodeText(node: FakeNode, text: string): void {
+  node.innerText = text;
+  node.textContent = text;
+}
+
+type FakeActionRecord = {
+  kind: "click" | "hover";
+  selector: string;
+  index: number;
+  timeout?: number;
+};
+
+interface FakePageOptions {
+  nodes?: Record<string, FakeNode[]>;
+  onAction?: (kind: "click" | "hover", selector: string, index: number) => void;
+  onWait?: (waitCount: number) => void;
+  escapeThrows?: boolean;
+  actionThrows?: (kind: "click" | "hover", selector: string, index: number) => boolean;
+}
+
+function createFakePage(options: FakePageOptions = {}) {
+  const actions: FakeActionRecord[] = [];
+  const waits: number[] = [];
+  const escapes: string[] = [];
+
+  const page = {
+    evaluate: async (fn: (arg: unknown) => unknown, arg?: unknown) => {
+      const g = globalThis as unknown as Record<string, unknown>;
+      const prevDocument = g.document;
+      const prevGetComputedStyle = g.getComputedStyle;
+      g.document = {
+        querySelectorAll(selector: string) {
+          if (selector.includes("[[invalid]]")) {
+            throw new Error(`Invalid selector: ${selector}`);
+          }
+          const list = options.nodes?.[selector];
+          return list ? [...list] : [];
+        },
+      };
+      g.getComputedStyle = (node: FakeNode) =>
+        node.visible
+          ? { display: "block", visibility: "visible", opacity: "1" }
+          : { display: "none", visibility: "hidden", opacity: "0" };
+      try {
+        return await fn(arg);
+      } finally {
+        if (prevDocument === undefined) delete g.document;
+        else g.document = prevDocument;
+        if (prevGetComputedStyle === undefined) delete g.getComputedStyle;
+        else g.getComputedStyle = prevGetComputedStyle;
+      }
+    },
+    locator(selector: string) {
+      return {
+        nth(index: number) {
+          return {
+            click: async (opts?: { timeout?: number }) => {
+              actions.push({ kind: "click", selector, index, timeout: opts?.timeout });
+              options.onAction?.("click", selector, index);
+              if (options.actionThrows?.("click", selector, index)) {
+                throw new Error("click failed");
+              }
+            },
+            hover: async (opts?: { timeout?: number }) => {
+              actions.push({ kind: "hover", selector, index, timeout: opts?.timeout });
+              options.onAction?.("hover", selector, index);
+              if (options.actionThrows?.("hover", selector, index)) {
+                throw new Error("hover failed");
+              }
+            },
+          };
+        },
+      };
+    },
+    waitForTimeout: async (ms: number) => {
+      waits.push(ms);
+      options.onWait?.(waits.length);
+    },
+    keyboard: {
+      press: async (key: string) => {
+        escapes.push(key);
+        if (options.escapeThrows) throw new Error("escape failed");
+      },
+    },
+  } as unknown as ControlPage;
+
+  return { page, actions, waits, escapes };
+}
+
+function modelRecipe(): ControlRecipe {
+  return {
+    verify: { kind: "text", target: { selector: ".trigger" }, labels: ["Sonnet 5.6"] },
+    actions: [
+      { kind: "click", target: { selector: ".trigger" } },
+      { kind: "choose", target: { selector: ".option" }, labels: ["Sonnet 5.6"] },
+    ],
+  };
+}
+
+function thinkingRecipe(): ControlRecipe {
+  return {
+    verify: { kind: "text", target: { selector: ".thinking-trigger" }, labels: ["High"] },
+    actions: [
+      { kind: "hover", target: { selector: ".thinking-trigger" } },
+      { kind: "choose", target: { selector: ".thinking-option" }, labels: ["High"] },
+    ],
+  };
+}
+
+test("engine case 1: initial verification already matches every control, zero actions", async () => {
+  const trigger = fakeNode({ text: "Sonnet 5.6" });
+  const toggle = fakeNode({ text: "Think", attrs: { "aria-pressed": "true" } });
+  const { page, actions } = createFakePage({
+    nodes: { ".trigger": [trigger], ".toggle": [toggle] },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      { control: "model", recipe: modelRecipe() },
+      {
+        control: "thinking",
+        recipe: {
+          verify: {
+            kind: "attr",
+            target: { selector: ".toggle", labels: ["Think"] },
+            attr: "aria-pressed",
+            equals: "true",
+          },
+          actions: [{ kind: "click", target: { selector: ".toggle" } }],
+        },
+      },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.deepEqual(result, { ok: true, applied: ["model", "thinking"] });
+  assert.deepEqual(actions, []);
+});
+
+test("engine case 2: click+choose and hover+choose run in order, verification polls", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const thinkingTrigger = fakeNode({ text: "Low" });
+  let modelPending = false;
+  let modelWaits = 0;
+  let thinkingPending = false;
+  let thinkingWaits = 0;
+  const { page, actions, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Sonnet 5" }), fakeNode({ text: "Sonnet 5.6" })],
+      ".thinking-trigger": [thinkingTrigger],
+      ".thinking-option": [fakeNode({ text: "Low" }), fakeNode({ text: "High" })],
+    },
+    onAction: (kind, selector, index) => {
+      if (kind === "click" && selector === ".option" && index === 1) modelPending = true;
+      if (kind === "click" && selector === ".thinking-option" && index === 1) {
+        thinkingPending = true;
+      }
+    },
+    onWait: () => {
+      if (modelPending) {
+        modelWaits += 1;
+        if (modelWaits >= 2) {
+          setNodeText(trigger, "Sonnet 5.6");
+          modelPending = false;
+        }
+      }
+      if (thinkingPending) {
+        thinkingWaits += 1;
+        if (thinkingWaits >= 1) {
+          setNodeText(thinkingTrigger, "High");
+          thinkingPending = false;
+        }
+      }
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      { control: "model", recipe: modelRecipe() },
+      { control: "thinking", recipe: thinkingRecipe() },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.deepEqual(result, { ok: true, applied: ["model", "thinking"] });
+  assert.deepEqual(actions, [
+    { kind: "click", selector: ".trigger", index: 0, timeout: 3000 },
+    { kind: "click", selector: ".option", index: 1, timeout: 3000 },
+    { kind: "hover", selector: ".thinking-trigger", index: 0, timeout: 3000 },
+    { kind: "click", selector: ".thinking-option", index: 1, timeout: 3000 },
+  ]);
+  assert.ok(escapes.length >= 2, "Escape pressed after each action sequence");
+});
+
+test("engine case 3: missing trigger after bounded wait -> not_found, Escape, no option action", async () => {
+  const { page, actions, waits, escapes } = createFakePage({
+    nodes: { ".option": [fakeNode({ text: "Sonnet 5.6" })] },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "not_found");
+    assert.equal(result.control, "model");
+    assert.ok(result.detail.length > 0);
+  }
+  assert.deepEqual(escapes, ["Escape"]);
+  assert.deepEqual(actions, []);
+  assert.ok(waits.length >= 1 && waits.length <= 25, `bounded waits: ${waits.length}`);
+  assert.ok(waits.every((ms) => ms === 100));
+});
+
+test("engine case 4: multiple visible trigger matches -> ambiguous immediately, no click", async () => {
+  const first = fakeNode({ text: "Haiku 5.5" });
+  const second = fakeNode({ text: "Haiku 5.5" });
+  const { page, actions, waits, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [first, second],
+      ".option": [fakeNode({ text: "Sonnet 5.6" })],
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "ambiguous");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(actions, []);
+  assert.deepEqual(waits, []);
+  assert.deepEqual(escapes, ["Escape"]);
+});
+
+test("engine case 5a: missing option after opening -> not_found, Escape", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const { page, actions, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Haiku 5.5" })],
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "not_found");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(actions, [{ kind: "click", selector: ".trigger", index: 0, timeout: 3000 }]);
+  assert.deepEqual(escapes, ["Escape"]);
+});
+
+test("engine case 5b: multiple matching options -> ambiguous, Escape", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const { page, actions, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Sonnet 5.6" }), fakeNode({ text: "Sonnet 5.6" })],
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "ambiguous");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(actions, [{ kind: "click", selector: ".trigger", index: 0, timeout: 3000 }]);
+  assert.deepEqual(escapes, ["Escape"]);
+});
+
+test("engine case 6: verification never matches -> verification_failed, following control not attempted", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const thinkingTrigger = fakeNode({ text: "Low" });
+  const { page, actions, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Sonnet 5.6" })],
+      ".thinking-trigger": [thinkingTrigger],
+      ".thinking-option": [fakeNode({ text: "High" })],
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      { control: "model", recipe: modelRecipe() },
+      { control: "thinking", recipe: thinkingRecipe() },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "verification_failed");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(escapes, ["Escape"]);
+  assert.ok(
+    actions.every((a) => a.selector !== ".thinking-trigger" && a.selector !== ".thinking-option"),
+    "thinking control must not be attempted",
+  );
+});
+
+test("engine case 7: invalid CSS selector -> invalid_recipe, not thrown", async () => {
+  const { page, actions } = createFakePage({ nodes: {} });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      {
+        control: "model",
+        recipe: {
+          verify: {
+            kind: "text",
+            target: { selector: "[[invalid]]" },
+            labels: ["Sonnet 5.6"],
+          },
+          actions: [{ kind: "click", target: { selector: "[[invalid]]" } }],
+        },
+      },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "invalid_recipe");
+    assert.equal(result.control, "model");
+    assert.ok(result.detail.length > 0);
+  }
+  assert.deepEqual(actions, []);
+});
+
+test("engine case 8: later control resets earlier trigger -> final re-verification fails", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const thinkingTrigger = fakeNode({ text: "Low" });
+  const { page } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Sonnet 5.6" })],
+      ".thinking-trigger": [thinkingTrigger],
+      ".thinking-option": [fakeNode({ text: "Low" }), fakeNode({ text: "High" })],
+    },
+    onAction: (kind, selector, index) => {
+      if (kind === "click" && selector === ".option" && index === 0) {
+        setNodeText(trigger, "Sonnet 5.6");
+      }
+      if (kind === "click" && selector === ".thinking-option" && index === 1) {
+        setNodeText(thinkingTrigger, "High");
+        setNodeText(trigger, "Haiku 5.5");
+      }
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      { control: "model", recipe: modelRecipe() },
+      { control: "thinking", recipe: thinkingRecipe() },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "verification_failed");
+    assert.equal(result.control, "model");
+  }
+});
+
+test("engine case 9: Escape failure does not replace the primary failure", async () => {
+  const { page, escapes } = createFakePage({
+    nodes: { ".option": [fakeNode({ text: "Sonnet 5.6" })] },
+    escapeThrows: true,
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "not_found");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(escapes, ["Escape"]);
+});
+
+test("engine: locator page errors map to failed and Escape still pressed", async () => {
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const { page, escapes } = createFakePage({
+    nodes: {
+      ".trigger": [trigger],
+      ".option": [fakeNode({ text: "Sonnet 5.6" })],
+    },
+    actionThrows: (kind, selector) => kind === "click" && selector === ".trigger",
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [{ control: "model", recipe: modelRecipe() }],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.equal(result.ok, false);
+  if (!result.ok) {
+    assert.equal(result.reason, "failed");
+    assert.equal(result.control, "model");
+  }
+  assert.deepEqual(escapes, ["Escape"]);
+});
+
+test("engine: verification token matching rejects Sonnet 5 inside Sonnet 5.6", async () => {
+  const trigger = fakeNode({ text: "Sonnet 5.6" });
+  const { page, actions } = createFakePage({
+    nodes: { ".trigger": [trigger] },
+    onAction: (kind, selector) => {
+      if (kind === "click" && selector === ".trigger") setNodeText(trigger, "Sonnet 5");
+    },
+  });
+  const plan: ResolvedControlSelection = {
+    controls: [
+      {
+        control: "model",
+        recipe: {
+          verify: { kind: "text", target: { selector: ".trigger" }, labels: ["Sonnet 5"] },
+          actions: [{ kind: "click", target: { selector: ".trigger" } }],
+        },
+      },
+    ],
+  };
+
+  const result = await applyControlsOnPage(page, plan);
+  assert.deepEqual(result, { ok: true, applied: ["model"] });
+  assert.deepEqual(actions, [{ kind: "click", selector: ".trigger", index: 0, timeout: 3000 }]);
+});
+
+test("engine case 10: generated script runs through fake page and hides raw model ids", async () => {
+  const validated = validateControlSelection("claude", { model: "sonnet-5.6", thinking: "high" });
+  assert.equal(validated.ok, true);
+  if (!validated.ok || !validated.selection) return;
+
+  const script = buildApplyControlsScript(validated.selection);
+  assert.ok(script.startsWith("/* POLYMIND_CONTROLS */"));
+  assert.match(script, /Sonnet 5\.6/);
+  assert.match(script, /High/);
+  assert.equal(script.includes("sonnet-5.6"), false);
+  assert.equal(script.includes("qwen3.8-max"), false);
+  assert.equal(script.includes("__name"), false);
+  assert.equal(script.includes("prompt"), false);
+  assert.throws(() => buildApplyControlsScript({ controls: [] }));
+
+  const triggerSelector = '[data-testid="model-selector-dropdown"]';
+  const menuSelector = '[role="menuitemradio"], [role="menuitem"], [role="option"]';
+  const trigger = fakeNode({ text: "Haiku 5.5" });
+  const menuNodes = [
+    fakeNode({ text: "More models" }),
+    fakeNode({ text: "Effort" }),
+    fakeNode({ text: "Sonnet 5.6" }),
+    fakeNode({ text: "High" }),
+  ];
+  const { page } = createFakePage({
+    nodes: {
+      [triggerSelector]: [trigger],
+      [menuSelector]: menuNodes,
+    },
+    onAction: (kind, selector, index) => {
+      if (kind !== "click") return;
+      if (selector === menuSelector && index === 2) setNodeText(trigger, "Sonnet 5.6");
+      if (kind === "click" && selector === menuSelector && index === 3) {
+        setNodeText(trigger, "Sonnet 5.6 High");
+      }
+    },
+  });
+
+  const AsyncFunction = Object.getPrototypeOf(async function () {})!.constructor as new (
+    ...args: string[]
+  ) => (page: ControlPage) => Promise<unknown>;
+  const run = new AsyncFunction("page", script);
+  const result = await run(page);
+  assert.deepEqual(result, { ok: true, applied: ["model", "thinking"] });
 });
