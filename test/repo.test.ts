@@ -23,6 +23,9 @@ const EXCLUDED_DIRS = new Set([
 async function listRepoFiles(dir: string, out: string[] = []): Promise<string[]> {
   const entries = await fs.readdir(dir, { withFileTypes: true });
   for (const entry of entries) {
+    // In a linked worktree `.git` is a file holding the worktree pointer path,
+    // not repository source, so skip it like the excluded `.git` directory.
+    if (entry.name === ".git" && entry.isFile()) continue;
     if (entry.isDirectory()) {
       if (EXCLUDED_DIRS.has(entry.name)) continue;
       await listRepoFiles(path.join(dir, entry.name), out);
@@ -108,6 +111,7 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
     "zai",
     "deepseek",
     "kimi",
+    "kimiai",
     "grok",
     "perplexity",
     "mistral",
@@ -127,7 +131,7 @@ test("README panel limits match the chatbot roster", async () => {
   const readme = await readRepoFile("README.md");
   const count = CHATBOT_IDS.length;
   const dash = "\u2013";
-  assert.equal(count, 13);
+  assert.equal(count, 14);
   assert.ok(readme.includes(`Ask 1${dash}${count} unique chatbots`));
   assert.ok(readme.includes(`\`chatbots\` (1${dash}${count} unique ids)`));
   assert.ok(readme.includes(`up to ${count} unique chatbots`));

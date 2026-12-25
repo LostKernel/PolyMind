@@ -632,10 +632,28 @@ test("every site config mirrors its registry name and home url", () => {
   }
 });
 
+test("Kimi AI config mirrors the Kimi app with Google login markers", () => {
+  const config = extractConfig(buildProbeScript("kimiai"));
+  assert.equal(config.id, "kimiai");
+  assert.equal(config.name, "Kimi AI");
+  assert.equal(config.homeUrl, "https://www.kimi.ai/");
+  assert.equal(config.conversationPath, "^/chat/(?!history/?$)[^/]+/?$");
+  assert.match(String(config.composer), /\.chat-input-editor\[data-lexical-editor="true"\]/);
+  assert.match(String(config.send), /div\.send-button-container/);
+  assert.equal(config.assistant, ".chat-content-item-assistant");
+  assert.equal(config.loginOverridesComposer, true);
+  assert.match(String(config.loginUrlPattern), /accounts\\\.google\\\.com/);
+  assert.match(String(config.loginUrlPattern), /kimi\\\.ai/);
+  assert.match(String(config.loginTextPattern), /continue with google/i);
+  assert.match(String(config.loginTextPattern), /log in with google/i);
+  assert.ok((config.loginSelectors as string[]).includes(".login-button"));
+});
+
 test("login-gated sites treat login markers as authoritative over a visible composer", () => {
   const gated = new Set<ChatbotId>([
     "deepseek",
     "kimi",
+    "kimiai",
     "grok",
     "perplexity",
     "mistral",
@@ -869,6 +887,7 @@ test("ChatbotId union is covered by the adapter table", () => {
     "zai",
     "deepseek",
     "kimi",
+    "kimiai",
     "grok",
     "perplexity",
     "mistral",

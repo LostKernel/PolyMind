@@ -348,6 +348,50 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     fillSettleMs: 300,
     afterSendMs: 800,
   },
+  // Kimi AI (kimi.ai) is a separate official site for the same Kimi app and is
+  // login-gated with Google/Gmail sign-in. Its Kimi selectors remain
+  // research-based and unverified live.
+  kimiai: {
+    id: "kimiai",
+    name: "Kimi AI",
+    homeUrl: "https://www.kimi.ai/",
+    conversationPath: "^/chat/(?!history/?$)[^/]+/?$",
+    composer:
+      '.chat-input-editor[data-lexical-editor="true"], [data-lexical-editor="true"][contenteditable="true"]',
+    send: 'div.send-button-container:has(svg[name="Send"]), div.send-button-container',
+    assistant: ".chat-content-item-assistant",
+    assistantText:
+      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box > .markdown-container > .markdown",
+    user: ".segment.segment-user, .chat-content-item-user",
+    userText: ".segment-content-box, .user-content",
+    fallbackToMessageText: false,
+    streamingAttr: "",
+    stopSelectors: [
+      ".send-button-container.stop",
+      'div.send-button-container:has(svg[name="stop"])',
+      'div.send-button-container:has(svg[name="Stop"])',
+      'svg[name="stop"]',
+      'svg[name="Stop"]',
+    ],
+    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
+    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    loginUrlPattern: "(accounts\\.google\\.com|(?:www\\.)?kimi\\.ai/(?:login|signin|sign-in|auth))",
+    loginSelectors: [
+      ".login-button",
+      ".next-sidebar-history-list__login",
+      'input[type="email"]',
+      'input[type="password"]',
+      'a[href*="accounts.google.com"]',
+    ],
+    loginTextPattern:
+      "log in to kimi|sign in to kimi|continue with google|log in with google|continue with gmail|log in with gmail|wechat qr login|sign in|log in|sign up",
+    loginOverridesComposer: true,
+    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    rateLimitPatterns: COMMON_RATE_LIMIT,
+    errorPatterns: COMMON_ERROR_TEXT,
+    fillSettleMs: 300,
+    afterSendMs: 800,
+  },
   grok: {
     id: "grok",
     name: "Grok",

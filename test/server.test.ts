@@ -187,6 +187,7 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
       "zai",
       "deepseek",
       "kimi",
+      "kimiai",
       "grok",
       "perplexity",
       "mistral",
@@ -198,7 +199,7 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
     assert.ok(panelSchema.properties);
     assert.equal(panelSchema.properties.prompt.maxLength, 30000);
     assert.equal(panelSchema.properties.chatbots.minItems, 1);
-    assert.equal(panelSchema.properties.chatbots.maxItems, 13);
+    assert.equal(panelSchema.properties.chatbots.maxItems, 14);
 
     assert.ok(openSchema.properties);
     assert.equal(openSchema.properties.timeout_seconds.minimum, 15);
@@ -221,7 +222,7 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
     for (const name of ["Qwen", "Z.ai", "DeepSeek", "Kimi", "Grok", "Perplexity", "Mistral", "Copilot", "Google AI Studio", "Suno"]) {
       assert.ok(instructions.includes(name), `instructions should mention ${name}`);
     }
-    assert.match(instructions, /up to 13 unique chatbots/i);
+    assert.match(instructions, /up to 14 unique chatbots/i);
   } finally {
     await h.close();
   }
@@ -239,7 +240,7 @@ test("list_chatbots reports every chatbot disconnected without erroring", async 
     assert.equal(isError, false);
     assert.equal(data.browser_connected, false);
     assert.equal(data.next_step, "Run browse serve and pair the extension.");
-    assert.equal(data.chatbots.length, 13);
+    assert.equal(data.chatbots.length, 14);
     for (const bot of data.chatbots) {
       assert.equal(bot.status, "browser_disconnected");
       assert.equal(bot.tab_open, false);
@@ -1548,7 +1549,7 @@ test("ask_panel returns partial without handoffs when one bot needs login", asyn
   }
 });
 
-test("ask_panel accepts the full official roster and rejects more than 13 entries", async () => {
+test("ask_panel accepts the full official roster and rejects more than 14 entries", async () => {
   const h = await startHarness({
     browse: {
       status: { connected: false, nextStep: "Run browse serve and pair the extension." },
@@ -1564,6 +1565,7 @@ test("ask_panel accepts the full official roster and rejects more than 13 entrie
       "zai",
       "deepseek",
       "kimi",
+      "kimiai",
       "grok",
       "perplexity",
       "mistral",
@@ -1578,7 +1580,7 @@ test("ask_panel accepts the full official roster and rejects more than 13 entrie
     );
     assert.equal(isError, true);
     assert.equal(data.overall, "failed");
-    assert.equal(data.results.length, 13);
+    assert.equal(data.results.length, 14);
     assert.deepEqual(
       data.results.map((result) => result.chatbot),
       all,

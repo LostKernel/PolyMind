@@ -17,6 +17,7 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
     "zai",
     "deepseek",
     "kimi",
+    "kimiai",
     "grok",
     "perplexity",
     "mistral",
@@ -32,6 +33,7 @@ test("registry lists all official chatbots with stable tab ids and home urls", (
     zai: { homeUrl: "https://chat.z.ai/", tabId: "polymind-zai" },
     deepseek: { homeUrl: "https://chat.deepseek.com/", tabId: "polymind-deepseek" },
     kimi: { homeUrl: "https://www.kimi.com/", tabId: "polymind-kimi" },
+    kimiai: { homeUrl: "https://www.kimi.ai/", tabId: "polymind-kimiai" },
     grok: { homeUrl: "https://grok.com/", tabId: "polymind-grok" },
     perplexity: { homeUrl: "https://www.perplexity.ai/", tabId: "polymind-perplexity" },
     mistral: { homeUrl: "https://chat.mistral.ai/", tabId: "polymind-mistral" },
@@ -70,6 +72,20 @@ test("Qwen excludes the unstable guest conversation URL", () => {
   assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/c/guest/"), false);
   assert.equal(isConversationUrl("qwen", "https://chat.qwen.ai/"), false);
   assert.equal(isConversationUrl("qwen", "https://evil.example/c/abc"), false);
+});
+
+test("Kimi AI uses /chat/<id> and excludes /chat/history", () => {
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.ai/chat/abc"), true);
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.ai/chat/abc/"), true);
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.ai/chat/history"), false);
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.ai/chat/history/"), false);
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.ai/"), false);
+  assert.equal(isConversationUrl("kimiai", "https://www.kimi.com/chat/abc"), false);
+  assert.equal(isConversationUrl("kimi", "https://www.kimi.ai/chat/abc"), false);
+  assert.equal(
+    sameThread("kimiai", "https://www.kimi.ai/chat/abc?x=1#y", "https://www.kimi.ai/chat/abc/"),
+    true,
+  );
 });
 
 test("Z.ai, DeepSeek, Kimi, and Grok conversation URLs require their path ids", () => {
