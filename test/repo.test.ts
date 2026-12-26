@@ -99,7 +99,7 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
   assert.ok(whatIndex > whyIndex, "Why use this? must appear near the top before What you get");
   assert.match(readme, /Ask Claude to propose a design, ask ChatGPT for two alternatives, and ask Gemini to review the edge cases/);
 
-  for (const id of ["claude", "chatgpt", "gemini"]) {
+  for (const id of ["claude", "chatgpt", "gemini", "qwen", "deepseek", "aistudio"]) {
     assert.match(
       readme,
       new RegExp(`^\\| \`${id}\` \\| [^|]+ \\| supported \\|`, "m"),
@@ -107,16 +107,13 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
     );
   }
   for (const id of [
-    "qwen",
     "zai",
-    "deepseek",
     "kimi",
     "kimiai",
     "grok",
     "perplexity",
     "mistral",
     "copilot",
-    "aistudio",
     "suno",
   ]) {
     assert.match(
@@ -315,7 +312,10 @@ test("README documents Kimi AI as a separate site with Google/Gmail sign-in", as
   assert.match(readme, /`polymind-kimi` and `polymind-kimiai`/);
   assert.match(readme, /both are login-gated and experimental/i);
   assert.match(readme, /Kimi AI offers Google\/Gmail sign-in/i);
-  assert.match(readme, /Claude, ChatGPT, and Gemini remain the only supported adapters/i);
+  assert.match(
+    readme,
+    /Claude, ChatGPT, Gemini, Qwen, DeepSeek, and Google AI Studio are supported; every other chatbot is experimental/i,
+  );
 });
 
 test("README documents model and thinking selection metadata, statuses, and semantics", async () => {
@@ -405,5 +405,41 @@ test("README records the 2026-12-26 read-only control inspection honestly", asyn
   assert.match(
     readme,
     /No live prompts were sent during (?:this|that) control inspection/i,
+  );
+});
+
+test("README records the 2026-12-26 live support check honestly", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /Live support check on 2026-12-26/i);
+  assert.match(
+    readme,
+    /DeepSeek, Google AI Studio, and Qwen passed a live one-turn `ask_chatbot` round trip/i,
+  );
+  assert.match(
+    readme,
+    /Qwen's first attempt failed safely with `error` \(`send button not found`\) and a retry passed/i,
+  );
+  assert.match(
+    readme,
+    /Kimi AI\*\* was signed in and sent the prompt once[\s\S]*?poll\/extraction failed/i,
+  );
+  assert.match(
+    readme,
+    /Z\.ai\*\* was signed in[\s\S]*?Model is currently at capacity[\s\S]*?`timeout` instead of `rate_limited`/i,
+  );
+  assert.match(readme, /Kimi\*\* was signed out at `https:\/\/www\.kimi\.com\/`/i);
+  assert.match(
+    readme,
+    /Grok\*\* was signed out and the automatic login handoff timed out with `login_required`/i,
+  );
+  assert.match(
+    readme,
+    /Mistral\*\* redirected `https:\/\/chat\.mistral\.ai\/` to a signed-out `\/work` page/i,
+  );
+  assert.match(readme, /Copilot\*\* did not finish loading/i);
+  assert.match(readme, /Perplexity\*\* navigation\/evaluation hung and timed out/i);
+  assert.match(
+    readme,
+    /Suno\*\* was not verified because the browser extension connection dropped/i,
   );
 });
