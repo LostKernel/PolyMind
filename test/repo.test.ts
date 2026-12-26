@@ -203,6 +203,7 @@ test("README lists every tool, chatbot, state locations, and honest platform sta
     "Z.ai",
     "DeepSeek",
     "Kimi",
+    "Kimi AI",
     "Grok",
     "Perplexity",
     "Mistral",
@@ -272,12 +273,14 @@ test("repository contains no personal or hardcoded user-home paths", async () =>
     "src/adapters.ts",
     "src/browse.ts",
     "src/chatbots.ts",
+    "src/controls.ts",
     "src/index.ts",
     "src/locks.ts",
     "src/opencode.ts",
     "src/process.ts",
     "src/server.ts",
     "src/state.ts",
+    "test/controls.test.ts",
     "test/helpers.ts",
     "test/server.test.ts",
     "test/fake-browse.mjs",
@@ -302,4 +305,105 @@ test("LICENSE is MIT and .gitignore excludes build and dependency output", async
   for (const entry of ["node_modules/", "dist/", "coverage/", ".env", ".DS_Store", "Thumbs.db"]) {
     assert.ok(gitignore.includes(entry), `.gitignore must include ${entry}`);
   }
+});
+
+test("README documents Kimi AI as a separate site with Google/Gmail sign-in", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /`kimi` is `https:\/\/www\.kimi\.com\/` \(Kimi\)/);
+  assert.match(readme, /`kimiai` is `https:\/\/www\.kimi\.ai\/` \(Kimi AI\)/);
+  assert.match(readme, /separate official sites with separate (?:browser )?origins and dedicated tabs/i);
+  assert.match(readme, /`polymind-kimi` and `polymind-kimiai`/);
+  assert.match(readme, /both are login-gated and experimental/i);
+  assert.match(readme, /Kimi AI offers Google\/Gmail sign-in/i);
+  assert.match(readme, /Claude, ChatGPT, and Gemini remain the only supported adapters/i);
+});
+
+test("README documents model and thinking selection metadata, statuses, and semantics", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /^### Model and thinking selection\s*$/m);
+  assert.doesNotMatch(readme, /PolyMind does not automate model or reasoning-level pickers/i);
+  assert.match(readme, /`?controls`? metadata in every entry/i);
+  assert.match(readme, /optional `model` \(1–100 chars/);
+  assert.match(readme, /exact advertised id/i);
+  assert.match(readme, /`thinking` \(`off\\?\|low\\?\|medium\\?\|high`\)/);
+  assert.match(readme, /`off`, `low`, `medium`, `high`/);
+  assert.match(readme, /controls\.model\.options\[\]\.id/);
+  assert.match(readme, /controls\.model\.options\[\]\.thinking/);
+  assert.match(readme, /controls\.thinking\b/);
+  assert.match(readme, /exact,? case-sensitive advertised model id/i);
+  assert.match(readme, /per-model thinking/i);
+  assert.match(readme, /never opens tabs or scrapes live menus/i);
+  assert.match(readme, /observed UI controls, not account\/plan availability/i);
+  assert.match(readme, /observed in the live browser UI/i);
+  assert.match(readme, /public bundles\/docs or partial observations/i);
+  assert.match(readme, /no real control for that kind/i);
+  assert.match(readme, /empty arrays reject requests/i);
+  assert.match(readme, /PolyMind never auto-selects/i);
+  assert.match(
+    readme,
+    /stronger models and higher thinking for complex reasoning, coding, design, and analysis/i,
+  );
+  assert.match(readme, /faster models and lower thinking for simple tasks/i);
+  assert.match(readme, /site's current selection is unchanged and no control script is run/i);
+  assert.match(readme, /model is applied first and thinking next/i);
+  assert.match(readme, /both final states are re-verified/i);
+  assert.match(readme, /fail-closed/i);
+  assert.match(readme, /prompt is \*\*not\*\* filled or sent/i);
+  assert.match(readme, /control timeout is distinct from a post-send poll timeout/i);
+  assert.match(readme, /never stored in state files/i);
+  assert.match(readme, /No model capability is `unsupported` in the current catalog/i);
+});
+
+test("README documents panel selections, site calibration table, and control troubleshooting", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /optional `selections` \(map of requested chatbot id/);
+  assert.match(readme, /all-or-nothing/i);
+  assert.match(readme, /keyed by requested chatbot id/i);
+  assert.match(readme, /`overall: "failed"`/);
+  assert.match(readme, /zero prompts are sent/i);
+  assert.match(readme, /runtime failures stay per-chatbot/i);
+  assert.match(readme, /Unknown or `unsupported` selection/i);
+  assert.match(readme, /Control verification failed/i);
+  assert.match(readme, /will not auto-resend/i);
+  assert.match(readme, /update the control catalog/i);
+  for (const id of [
+    "sonnet-5.6",
+    "haiku-5.5",
+    "sonnet-5.5",
+    "sonnet-5",
+    "helium",
+    "neon",
+    "carbon",
+    "qwen3.7-plus",
+    "qwen3.8-max",
+    "glm-5.4",
+    "glm-5.3-flash",
+    "glm-5.3",
+    "gemini-3.8-flash",
+    "expert",
+    "heavy",
+  ]) {
+    assert.ok(readme.includes(`\`${id}\``), `README control table must advertise \`${id}\``);
+  }
+  assert.match(readme, /Kimi AI offers Google\/Gmail sign-in|Google\/Gmail login/i);
+  assert.match(readme, /plan-gated model options fail verification safely before send/i);
+  assert.match(readme, /If signed-in calibration confirms absence, mark `unsupported`/i);
+});
+
+test("README records the 2026-12-26 read-only control inspection honestly", async () => {
+  const readme = await readRepoFile("README.md");
+  assert.match(readme, /2026-12-26/);
+  assert.match(readme, /live read-only UI observations/i);
+  assert.match(
+    readme,
+    /Claude.*ChatGPT.*Gemini.*Qwen.*Z\.ai.*Grok.*Google AI Studio/,
+  );
+  assert.match(readme, /public app bundle strings/i);
+  assert.match(readme, /signed-in pickers were \*\*not\*\* live-verified/i);
+  assert.match(readme, /research\/unverified/i);
+  assert.match(readme, /Gemini.*Grok.*thinking are `unsupported`/i);
+  assert.match(
+    readme,
+    /No live prompts were sent during (?:this|that) control inspection/i,
+  );
 });

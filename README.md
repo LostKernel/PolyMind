@@ -22,6 +22,7 @@ PolyMind sends the prompt once to each selected chatbot through its real web UI 
 - **Read old conversations on demand:** `read_transcript` reads an existing conversation by URL without sending a prompt, returns ordered `{ role, text }` messages, and leaves saved state and the dedicated working tab untouched.
 - **Structured failure handling:** disconnected browser, sign-in needed, verification challenge, rate limit, busy tab, timeout, and errors are reported as explicit statuses with hints instead of hanging or returning a fake success.
 - **No transcript stored or logged:** PolyMind only keeps a small per-chatbot state file with the project key and conversation URL; `read_transcript` returns extracted messages to the caller and closes its temporary read tab.
+- **Optional per-request model and thinking selection:** choose advertised model ids and normalized thinking levels for `ask_chatbot`, or per-chatbot `selections` for `ask_panel`. `list_chatbots` reports each chatbot's `controls` metadata with honest `live`, `research`, and `unsupported` verification statuses, and every requested control is checked fail-closed before the prompt is sent.
 
 ## Supported chatbots
 
@@ -45,6 +46,8 @@ PolyMind targets only these official provider websites:
 | `suno` | Suno | experimental | `https://suno.com/chat` | `polymind-suno` |
 
 Claude, ChatGPT, and Gemini are the primary supported adapters. All other chatbots are **experimental**: their adapters are included for testing and may have incomplete or unverified selectors. See [Platform status](#platform-status) for which adapters have been live-verified; web chat UIs change frequently, so some newer adapters are best-effort until verified against your own logged-in browser session.
+
+**`kimi` and `kimiai` are separate sites.** `kimi` is `https://www.kimi.com/` (Kimi) and `kimiai` is `https://www.kimi.ai/` (Kimi AI): separate official sites with separate origins and dedicated tabs (`polymind-kimi` and `polymind-kimiai`). Both are login-gated and experimental; Kimi AI offers Google/Gmail sign-in. Claude, ChatGPT, and Gemini remain the only supported adapters; every other chatbot is experimental.
 
 ## Requirements
 
@@ -183,11 +186,11 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 
 | Tool | Purpose | Inputs | Result |
 | --- | --- | --- | --- |
-| `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown`. Never sets `isError`. |
+| `list_chatbots` | Check browser connectivity and the state of each PolyMind tab without opening or navigating anything, and report advertised model/thinking controls. | none | `{ browser_connected, next_step, chatbots: [{ id, name, url, tab_id, tab_open, status, hint, controls }] }` with status `ready`, `login_required`, `bot_challenge`, `not_open`, `browser_disconnected`, or `unknown` (semantics unchanged). Result includes `controls` metadata in every entry, including disconnected or `unknown` chatbots; it comes from the local catalog and never scrapes live menus. Never sets `isError`. |
 | `open_chatbot` | Ensure the tab is open and handle sign-in or a verification challenge through a bounded `browse` handoff. Never sends a prompt or writes conversation state. | `chatbot`, optional `timeout_seconds` (15–600, default 300) | `{ chatbot, status, url, tab, message, hint? }` with status `ready`, `login_required`, `bot_challenge`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ready`. |
-| `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
+| `ask_chatbot` | Send one prompt to one chatbot and wait for the reply. | `chatbot`, `prompt` (1–30,000 chars), optional `model` (1–100 chars; exact advertised id), `thinking` (`off\|low\|medium\|high`), `new_chat`, `project` (≤512 chars), `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, response?, truncated?, original_chars?, url, tab, elapsed_ms, new_chat?, new_chat_reason?, continued?, project_key, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `rate_limited`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. Unsupported, unknown, or unverifiable settings fail before the prompt is sent; omit both to leave the current site selection unchanged. |
 | `read_transcript` | Read an existing conversation transcript by URL without sending a prompt. Uses a temporary grouped read tab that is closed afterward and never changes saved state or the dedicated working tab. | `chatbot`, `conversation_url` (1–2048 chars; must be a conversation URL for that chatbot), optional `timeout_seconds` (15–600, default 180), `max_chars` (1,000–50,000, default 20,000) | `{ chatbot, status, url, title, messages: [{ role, text }], message_count, truncated, original_chars, elapsed_ms, message?, hint? }` with status `ok`, `login_required`, `bot_challenge`, `busy`, `browser_disconnected`, `timeout`, or `error`. `isError` is true unless status is `ok`. |
-| `ask_panel` | Ask 1–14 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–14 unique ids), `prompt`, optional `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails. |
+| `ask_panel` | Ask 1–14 unique chatbots the same prompt concurrently and return each result. | `chatbots` (1–14 unique ids), `prompt`, optional `selections` (map of requested chatbot id → `{ model?, thinking? }`), `new_chat`, `project`, `timeout_seconds`, `max_chars` | `{ overall: "ok" \| "partial" \| "failed", results: [...] }`. `isError` is true only when every requested chatbot fails or selection preflight rejects the panel. All selections are preflighted together before any browser, tab, lock, or state work; rejected selections fail the whole panel with zero prompts sent. After launch, runtime failures stay per-chatbot (`overall: "partial"`). |
 
 ### Conversation behavior
 
@@ -215,7 +218,49 @@ All tools return a single JSON text block. `isError` is set for non-success resu
 | `timeout_seconds` for `open_chatbot` | 300 | 15–600 |
 | `max_chars` for `ask_chatbot` replies and `read_transcript` transcripts | 20,000 | 1,000–50,000 |
 
-PolyMind does not automate model or reasoning-level pickers; each site uses its current/default selection. Change it in the browser UI if needed.
+### Model and thinking selection
+
+The calling agent chooses the model and thinking level based on task difficulty: stronger models and higher thinking for complex reasoning, coding, design, and analysis; faster models and lower thinking for simple tasks. Either or both settings may be omitted; PolyMind never auto-selects a model or thinking level.
+
+**Metadata from `list_chatbots`:** every entry (including disconnected or `unknown` chatbots) carries `controls: { model, thinking }`:
+- `controls.model` has `status`, `options: [{ id, label, thinking }]`, and an optional `note`. `controls.model.options[].id` is the exact, case-sensitive advertised model id to pass verbatim (labels are for humans only), and `controls.model.options[].thinking` gives the explicit effective per-model thinking capability (`status`, `levels`) for that model.
+- `controls.thinking` has `status`, `levels`, and an optional `note` for the site's general thinking control. Thinking levels are normalized literally as `off`, `low`, `medium`, `high`; only levels listed in `controls.thinking.levels` or the selected model's `thinking.levels` are accepted.
+- `list_chatbots` never opens tabs or scrapes live menus: it reports this local catalog without navigating. Statuses describe observed UI controls, not account/plan availability — plan-gated or upgraded options can still fail runtime verification before send.
+
+**Status definitions:**
+- `live`: the control and its advertised values were observed in the live browser UI.
+- `research`: derived from public bundles/docs or partial observations, not live-verified end-to-end. Advertised values still require a control recipe and runtime verification before send, and empty arrays reject requests.
+- `unsupported`: the supported chat UI has no real control for that kind; requests for it are rejected.
+`unsupported` and unadvertised statuses expose empty arrays that reject requests; omit the setting to leave the site's current selection unchanged.
+
+**How a selection is applied (per request only):**
+- Omit both `model` and `thinking`: the site's current selection is unchanged and no control script is run.
+- Pass `model` only or `thinking` only to apply that single control. When both are set, model is applied first and thinking next, and both final states are re-verified; if a later control resets an earlier state, the request fails instead of silently accepting the mismatch.
+- Fail-closed: missing, ambiguous, invalid, plan-gated, or unverifiable controls, or a control timeout, return an error and the prompt is **not** filled or sent. A control timeout is distinct from a post-send poll timeout: it happens before send, so no prompt was sent and PolyMind will not resend.
+- Selections apply only to that request and are never stored in state files; state files still contain only the project key and conversation URL.
+
+**Advertised controls by site:**
+
+| Chatbot | `controls.model` | `controls.thinking` | Honest notes |
+| --- | --- | --- | --- |
+| Claude | `live`: `sonnet-5.6` (Sonnet 5.6), `haiku-5.5` (Haiku 5.5), `sonnet-5.5` (Sonnet 5.5), `sonnet-5` (Sonnet 5) | `live`: `low`, `medium`, `high` (no `off`) | Effort menu on Sonnet 5.6 is `live`; per-model thinking for `haiku-5.5`, `sonnet-5.5`, and `sonnet-5` is `research` (`low`, `medium`, `high`). |
+| ChatGPT | `research`: none | `live`: `off`, `high` | Think is a binary toggle; no `low`/`medium`. |
+| Gemini | `live`: `auto` (Auto), `helium` (Everyday help (Helium)), `neon` (Deeper analysis (Neon)), `carbon` (Code and complex work (Carbon)) | `unsupported`: none | Mode picker is live; no separate thinking control is exposed. |
+| Qwen | `research`: `qwen3.7-plus` (Qwen3.7-Plus), `qwen3.8-max` (Qwen3.8-Max) | `live`: `off`, `high` | Fast → `off`, Thinking → `high`; leave Auto by omitting `thinking`; no `low`/`medium`. Model menu selection is not yet live-verified. |
+| Z.ai | `live`: `glm-5.4` (GLM-5.4), `glm-5.3-flash` (GLM-5.3-Flash), `glm-5.3` (GLM-5.3) | `research`: none | Effort was seen, but its levels and mapping are uncalibrated. |
+| DeepSeek | `research`: none | `research`: none | Control UI not live-inspected. |
+| Kimi | `research`: none | `research`: none | Login-gated; public bundle shows Models/More models and Thinking effort strings, but exact options are dynamic and unverified. |
+| Kimi AI | `research`: none | `research`: none | Separate site and tab (`polymind-kimiai`) with the same app bundle strings; Google/Gmail login; no signed-in picker calibration yet. |
+| Grok | `live`: `fast` (Fast), `build` (Build), `auto` (Auto), `expert` (Expert), `heavy` (Heavy) | `unsupported`: none | No separate thinking control; plan-gated model options fail verification safely before send. |
+| Perplexity | `research`: none | `research`: none | Signed-out composer only exposed tools/mode; signed-in pickers not inspected. |
+| Mistral | `research`: none | `research`: none | Blocked by Cloudflare/login in the inspection pass; login-gated. |
+| Copilot | `research`: none | `research`: none | Login-gated; no live picker inspection. |
+| Google AI Studio | `research`: `gemini-3.8-flash` (Gemini 3.8 Flash) | `live`: `low`, `medium`, `high` (no `off`) | Thinking Level dropdown is live; only the observed current model id is advertised. |
+| Suno | `research`: none | `research`: none | Chat login-gated; no model/thinking control verified. If signed-in calibration confirms absence, mark `unsupported`. |
+
+No model capability is `unsupported` in the current catalog.
+
+**Panel `selections`:** `ask_panel` accepts optional `selections` keyed by requested chatbot id, e.g. `"selections": { "claude": { "model": "sonnet-5.6", "thinking": "high" }, "gemini": { "model": "carbon" } }`. Every requested chatbot's selection is validated before any browser, tab, lock, or state work (all-or-nothing selection preflight): if any selection is rejected, `overall: "failed"`, the invalid chatbots get their validation error, valid chatbots report that no prompts were sent, and zero prompts are sent. After launch, runtime control or reply failures stay per-chatbot (`overall: "partial"`).
 
 ## Examples
 
@@ -236,6 +281,10 @@ Ask OpenCode to use the tools directly, or call the tools yourself from any MCP 
   - OpenCode session A asks Claude something; later a session in project B asks Claude. Because the saved project key no longer matches, PolyMind navigates to a fresh chat, returns `new_chat_reason: "project_changed"`, and overwrites the saved state with project B's thread.
 - **Explicit controls:**
   - Start fresh on purpose with `new_chat: true`; force the current tab thread with `new_chat: false`; override project detection with `project: "my-experiment"`.
+- **Model and thinking selection:**
+  - "Ask Claude to do a complex code review with `model: "sonnet-5.6"` and `thinking: "high"`, then ask Gemini for a quick lookup without `model` or `thinking`." Check `list_chatbots` for the exact advertised ids and levels first; omit either setting when the site's current selection is fine.
+- **Panel with per-chatbot selections:**
+  - "Use `ask_panel` with `selections: { "claude": { "model": "sonnet-5.6", "thinking": "high" }, "chatgpt": { "thinking": "high" } }` to compare answers to: what are the failure modes of this retry loop?" Keys must be requested chatbot ids; any rejected selection fails the whole panel before any prompt is sent.
 - **Check availability first:**
   - "Run `list_chatbots` and call `open_chatbot` for anything that needs sign-in or verification before asking."
 
@@ -281,6 +330,7 @@ The state files contain no prompts, replies, transcripts, credentials, or cookie
 - **Transcript extraction (`read_transcript`)** was added on 2026-12-23. Its temporary read-tab lifecycle, failure handling, truncation, and DOM extraction script are covered by the automated test suite with fake `browse` snapshots.
 - **Live transcript calibration on 2026-12-23, directly through `browse` (not a full built-MCP pass):** fresh, harmless one-turn test conversations in scratch tabs confirmed exact end-to-end user and assistant extraction for **Claude, ChatGPT, Gemini, DeepSeek, and Google AI Studio**. Gemini's user text selector is `.query-text-line` to avoid the wrapper's "You said" label and duplicate prompt. **Z.ai**'s user selector was live-verified, but its assistant selector remains unverified because the site returned a model-capacity error instead of a normal answer. **Qwen** was signed out (`/c/guest` is not a stable thread URL), **Kimi**, **Mistral**, and **Copilot** were login-gated, and **Grok** and **Perplexity** showed verification challenges; their transcript selectors remain research-based and unverified live. No existing private conversation was opened or copied.
 - **macOS and Linux are not verified with the real sites.** CI runs the unit and MCP test suites there with fake browser/OpenCode executables, but no live chatbot session has been exercised on those systems. `browse`'s own upstream documentation and install script list macOS and Linux support; treat real-site operation on those platforms as untested until you verify it yourself.
+- **Model and thinking control inspection (2026-12-26, live read-only UI observations through `browse`, not a built-MCP send pass):** live picker/menu controls were observed on **Claude** (model menu and Effort on Sonnet 5.6), **ChatGPT** (Think toggle), **Gemini** (mode picker), **Qwen** (Thinking/Fast menu), **Z.ai** (model menu; Effort levels uncalibrated), **Grok** (model menu), and **Google AI Studio** (Thinking Level dropdown). **Kimi** and **Kimi AI** were assessed from public app bundle strings (Models/More models and Thinking effort labels only); their signed-in pickers were **not** live-verified. The remaining adapters — **DeepSeek, Perplexity, Mistral, Copilot, and Suno** — and unadvertised model/thinking controls are research/unverified, and **Gemini** and **Grok** thinking are `unsupported` (no real control exposed). **No live prompts were sent during this control inspection**; per-model thinking outside Sonnet 5.6, `research` model menus, and all `research` values are not claimed to be live-verified end-to-end and still require runtime verification before send.
 - **CI** runs `npm test` and `npm run build` on `ubuntu-latest`, `windows-latest`, and `macos-26-intel` with Node.js 22 and 24 (see `.github/workflows/ci.yml`). The macOS runner is pinned to the Intel image because the `macos-latest` arm64 runner pool has had long queues; the Intel pool is separate and also free for public repositories.
 
 ## Troubleshooting
@@ -296,6 +346,8 @@ The state files contain no prompts, replies, transcripts, credentials, or cookie
 | `read_transcript` misses older messages | Extraction is DOM-based; virtualized or paginated history may only expose currently rendered messages. Load older messages in the site UI or use the site's own export if available. |
 | `timeout` or `error` after a prompt was sent | The prompt was sent once and PolyMind will not resend it automatically. The conversation URL is saved. Call `open_chatbot` or check the browser tab, and use `new_chat: false` only if you really want to continue that thread. |
 | Reply never appears / selectors fail | The site UI may have changed or the page may still be loading. Check the tab with `open_chatbot`, then update the site adapter in `src/adapters.ts` and run the tests. |
+| Unknown or `unsupported` selection | Call `list_chatbots` and use an exact advertised `controls.model.options[].id` or normalized level (`off`, `low`, `medium`, `high`), or omit the setting to keep the site's current selection. |
+| Control verification failed (`not_found`, `ambiguous`, `verification_failed`, or control timeout) | The prompt was not filled or sent and PolyMind will not auto-resend. Inspect the tab with `open_chatbot`, update the control catalog if the site UI changed, or retry with the setting omitted. A control timeout happens before send, unlike a post-send poll timeout. |
 | A new Gemini chat is slow (about 30 s) | `browse navigate --waitUntil settle` can wait out its 30-second settle window on Gemini's home page before the prompt is sent. The request completes when `timeout_seconds` covers that wait; with a shorter timeout the call returns `timeout` before sending. Allow about 60 s or more for new Gemini chats. |
 | `browse.exe` blocked on Windows | Smart App Control may block the unsigned `browse` binary. Resolve it with `browse`'s own guidance or use a machine without Smart App Control enforced. |
 | OpenCode does not show the tools | Confirm `npm run build` created `dist/index.js`, the paths in your OpenCode config are absolute and correct for your machine, and the `polymind` entry is inside `mcp.servers`. |
