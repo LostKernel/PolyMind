@@ -2019,6 +2019,7 @@ async function runPanel(
     project?: string;
     timeout_seconds?: number;
     max_chars?: number;
+    selections?: Record<string, ControlSelection>;
   },
   sessionID: string | undefined,
 ): Promise<{ payload: PanelResult; isError: boolean }> {
@@ -2027,6 +2028,30 @@ async function runPanel(
     startedAt +
     timeoutBudgetMs(args.timeout_seconds ?? DEFAULT_ASK_TIMEOUT_SECONDS, rt.askTimeoutMs);
   const project = await resolveProjectSafe(rt, args.project, sessionID, deadline);
+  const checks = {} as Record<ChatbotId, ReturnType<typeof validateControlSelection>>;
+  for (const chatbot of args.chatbots) {
+    checks[chatbot] = validateControlSelection(chatbot, args.selections?.[chatbot]);
+  }
+  if (Object.values(checks).some((check) => !check.ok)) {
+    const results = args.chatbots.map((chatbot): AskResult => {
+      const check = checks[chatbot];
+      return {
+        chatbot,
+        status: "error",
+        url: null,
+        tab: null,
+        elapsed_ms: Math.max(0, Math.round(rt.now() - startedAt)),
+        project_key: project.key,
+        message: !check.ok
+          ? check.message
+          : "No prompts were sent because another chatbot's selection was rejected.",
+        hint: !check.ok
+          ? check.hint
+          : "Fix the rejected selection or omit it, then retry.",
+      };
+    });
+    return { payload: { overall: "failed", results }, isError: true };
+  }
   const statusTimeout = clampTimeout(deadline, rt.now(), PROBE_TIMEOUT_MS);
   const status =
     statusTimeout === null
@@ -2079,6 +2104,9 @@ async function runPanel(
         deadline,
         allowHandoff: false,
         skipStatusCheck: true,
+        ...(args.selections?.[chatbot] !== undefined
+          ? { controls: args.selections[chatbot] }
+          : {}),
       }),
     ),
   );
@@ -2092,6 +2120,10 @@ const chatbotSchema = z.enum(CHATBOT_IDS);
 const promptSchema = z.string().min(1).max(30000);
 const modelSchema = z.string().min(1).max(100);
 const thinkingSchema = z.enum(THINKING_LEVELS);
+const controlSelectionSchema = z.object({
+  model: modelSchema.optional(),
+  thinking: thinkingSchema.optional(),
+}).strict();
 const projectSchema = z.string().min(1).max(512).optional();
 const newChatSchema = z.boolean().optional();
 const timeoutSchema = z.number().int().min(15).max(600).optional();
@@ -2190,22 +2222,35 @@ export function createPolyMindServer(deps: ServerDeps = {}): McpServer {
     {
       title: "Ask multiple chatbots",
       description:
-        `Ask 1-${ASK_PANEL_MAX} unique chatbots the same prompt concurrently and return overall ok/partial/failed plus per-chatbot results. Resolves the project once. Never performs login or challenge handoffs: bots needing either return login_required or bot_challenge with a hint to call open_chatbot. isError is true only when every requested chatbot fails.`,
-      inputSchema: z.object({
-        chatbots: z
-          .array(chatbotSchema)
-          .min(1)
-          .max(ASK_PANEL_MAX)
-          .refine(
-            (ids) => new Set(ids).size === ids.length,
-            "chatbots must not contain duplicates",
-          ),
-        prompt: promptSchema,
-        new_chat: newChatSchema,
-        project: projectSchema,
-        timeout_seconds: timeoutSchema,
-        max_chars: maxCharsSchema,
-      }),
+        `Ask 1-${ASK_PANEL_MAX} unique chatbots the same prompt concurrently and return overall ok/partial/failed plus per-chatbot results. Optional per-chatbot selections apply advertised model ids and thinking levels (off/low/medium/high) to individual bots before their prompts are sent, fail-closed: all requested selections are preflighted together before any prompt is sent, and one rejected selection fails the entire panel. Resolves the project once. Never performs login or challenge handoffs: bots needing either return login_required or bot_challenge with a hint to call open_chatbot. isError is true when every requested chatbot fails or the selection preflight rejects the panel.`,
+      inputSchema: z
+        .object({
+          chatbots: z
+            .array(chatbotSchema)
+            .min(1)
+            .max(ASK_PANEL_MAX)
+            .refine(
+              (ids) => new Set(ids).size === ids.length,
+              "chatbots must not contain duplicates",
+            ),
+          prompt: promptSchema,
+          new_chat: newChatSchema,
+          project: projectSchema,
+          timeout_seconds: timeoutSchema,
+          max_chars: maxCharsSchema,
+          selections: z.record(z.string(), controlSelectionSchema).optional(),
+        })
+        .superRefine((args, ctx) => {
+          for (const key of Object.keys(args.selections ?? {})) {
+            if (!args.chatbots.includes(key as ChatbotId)) {
+              ctx.addIssue({
+                code: "custom",
+                path: ["selections", key],
+                message: `selections key "${key}" must be one of the requested chatbots`,
+              });
+            }
+          }
+        }),
     },
     async (args, ctx) => {
       const sessionID = sessionIDFromContext(ctx);

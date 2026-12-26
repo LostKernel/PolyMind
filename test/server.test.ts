@@ -202,6 +202,7 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
     };
     const panelSchema = byName.get("ask_panel")?.inputSchema as {
       properties?: Record<string, Record<string, unknown>>;
+      required?: string[];
     };
     const openSchema = byName.get("open_chatbot")?.inputSchema as {
       properties?: Record<string, Record<string, unknown>>;
@@ -237,16 +238,19 @@ test("tool listing exposes five tools, schema limits, and safety instructions", 
     assert.equal(askSchema.properties.model.maxLength, 100);
     assert.ok(askSchema.properties.thinking, "ask_chatbot schema should expose thinking");
     assert.deepEqual(askSchema.properties.thinking.enum, ["off", "low", "medium", "high"]);
-    assert.ok(!("model" in (panelSchema.properties ?? {})), "ask_panel has no top-level model yet");
+    assert.ok(!("model" in (panelSchema.properties ?? {})), "ask_panel has no top-level model");
     assert.ok(
       !("thinking" in (panelSchema.properties ?? {})),
-      "ask_panel has no top-level thinking yet",
+      "ask_panel has no top-level thinking",
     );
 
     assert.ok(panelSchema.properties);
     assert.equal(panelSchema.properties.prompt.maxLength, 30000);
     assert.equal(panelSchema.properties.chatbots.minItems, 1);
     assert.equal(panelSchema.properties.chatbots.maxItems, 14);
+    assert.ok(panelSchema.properties.selections, "ask_panel schema should expose selections");
+    assert.equal(panelSchema.properties.selections.type, "object");
+    assert.ok(!panelSchema.required?.includes("selections"), "selections should be optional");
 
     assert.ok(openSchema.properties);
     assert.equal(openSchema.properties.timeout_seconds.minimum, 15);
@@ -2131,6 +2135,307 @@ test("ask_panel returns isError true when every chatbot fails", async () => {
     const calls = await h.readBrowseCalls();
     assert.equal(callsOf(calls, "handoff").length, 0);
     assert.equal(callsOf(calls, "execute", "POLYMIND_SEND").length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel rejects malformed selections before the handler runs", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: false, nextStep: "Run browse serve and pair the extension." },
+      tabs: [],
+    },
+  });
+  try {
+    const cases: Array<{ name: string; args: Record<string, unknown> }> = [
+      {
+        name: "selection key not among requested chatbots",
+        args: {
+          chatbots: ["claude"],
+          prompt: "Hello",
+          selections: { chatgpt: { thinking: "high" } },
+        },
+      },
+      {
+        name: "invalid thinking value inside a selection",
+        args: {
+          chatbots: ["claude"],
+          prompt: "Hello",
+          selections: { claude: { thinking: "extreme" } },
+        },
+      },
+      {
+        name: "model string longer than 100 chars",
+        args: {
+          chatbots: ["claude"],
+          prompt: "Hello",
+          selections: { claude: { model: "x".repeat(101) } },
+        },
+      },
+      {
+        name: "duplicate ids in chatbots",
+        args: {
+          chatbots: ["claude", "claude"],
+          prompt: "Hello",
+          selections: { claude: { model: "sonnet-5.6" } },
+        },
+      },
+    ];
+    for (const testCase of cases) {
+      const result = await h.callTool("ask_panel", testCase.args, { sessionID: "ses_1" });
+      assert.equal(result.isError, true, testCase.name);
+      if (testCase.name === "selection key not among requested chatbots") {
+        assert.ok(
+          textOf(result).includes(
+            'selections key "chatgpt" must be one of the requested chatbots',
+          ),
+          textOf(result),
+        );
+      }
+      assert.equal(
+        (await h.readBrowseCalls()).length,
+        0,
+        `${testCase.name}: expected zero browse calls`,
+      );
+      assert.equal(
+        (await h.readOpencodeCalls()).length,
+        0,
+        `${testCase.name}: handler must not run (no project resolution)`,
+      );
+    }
+    for (const id of CHATBOT_IDS) {
+      assert.equal(await h.readState(id), null, `no state file for ${id}`);
+    }
+    await assertNoLockDir(h);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel applies per-chatbot selections before send", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [send({ url: CLAUDE_THREAD, url_before: CLAUDE_HOME })],
+          POLYMIND_POLL: finalPolls("Claude says hi."),
+        },
+        "102": {
+          POLYMIND_PROBE: [probe({ url: CHATGPT_HOME, title: "ChatGPT" })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [
+            send({ url: CHATGPT_THREAD, title: "ChatGPT", url_before: CHATGPT_HOME }),
+          ],
+          POLYMIND_POLL: finalPolls("ChatGPT says hi.", {
+            url: CHATGPT_THREAD,
+            title: "ChatGPT",
+          }),
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      {
+        chatbots: ["claude", "chatgpt"],
+        prompt: "Compare approaches",
+        selections: {
+          claude: { model: "sonnet-5.6", thinking: "high" },
+          chatgpt: { thinking: "high" },
+        },
+      },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.overall, "ok", JSON.stringify(data.results));
+    assert.equal(data.results.length, 2);
+    assert.equal(data.results[0].chatbot, "claude");
+    assert.equal(data.results[0].status, "ok");
+    assert.equal(data.results[1].chatbot, "chatgpt");
+    assert.equal(data.results[1].status, "ok");
+    assert.equal(data.results[0].project_key, "opencode:proj_1");
+    assert.equal(data.results[1].project_key, "opencode:proj_1");
+    assert.equal((await h.readOpencodeCalls()).length, 1);
+
+    const calls = await h.readBrowseCalls();
+    const markersForTab = (tabId: string): string[] =>
+      calls
+        .filter((call) => call.kind === "execute" && String(call.tab) === tabId)
+        .map((call) => String(call.marker));
+    assert.deepEqual(markersForTab("101"), [
+      "POLYMIND_PROBE",
+      "POLYMIND_CONTROLS",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+    assert.deepEqual(markersForTab("102"), [
+      "POLYMIND_PROBE",
+      "POLYMIND_CONTROLS",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+
+    assert.equal((await h.readState("claude"))?.thread_url, CLAUDE_THREAD);
+    assert.equal((await h.readState("chatgpt"))?.thread_url, CHATGPT_THREAD);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel preflight rejects the whole panel when any selection is invalid", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("103", "polymind-gemini", GEMINI_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [send({ url: CLAUDE_THREAD, url_before: CLAUDE_HOME })],
+          POLYMIND_POLL: finalPolls("Claude says hi."),
+        },
+        "103": {
+          POLYMIND_PROBE: [probe({ url: GEMINI_HOME, title: "Gemini" })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [
+            send({ url: GEMINI_HOME, title: "Gemini", url_before: GEMINI_HOME }),
+          ],
+          POLYMIND_POLL: finalPolls("Gemini says hi."),
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      {
+        chatbots: ["claude", "gemini"],
+        prompt: "Compare approaches",
+        selections: {
+          claude: { model: "sonnet-5.6", thinking: "high" },
+          gemini: { thinking: "high" },
+        },
+      },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, true);
+    assert.equal(data.overall, "failed");
+    assert.deepEqual(
+      data.results.map((result) => result.chatbot),
+      ["claude", "gemini"],
+    );
+    assert.deepEqual(
+      data.results.map((result) => result.status),
+      ["error", "error"],
+    );
+    for (const result of data.results) {
+      assert.equal(result.url, null);
+      assert.equal(result.tab, null);
+      assert.equal(result.project_key, "opencode:proj_1");
+    }
+    assert.equal(
+      data.results[0].message,
+      "No prompts were sent because another chatbot's selection was rejected.",
+    );
+    assert.equal(
+      data.results[0].hint,
+      "Fix the rejected selection or omit it, then retry.",
+    );
+    assert.match(data.results[1].message ?? "", /does not expose a supported thinking control/);
+    assert.match(data.results[1].hint ?? "", /list_chatbots/);
+
+    const calls = await h.readBrowseCalls();
+    assert.equal(calls.length, 0, `expected zero browse calls, got ${JSON.stringify(calls)}`);
+    assert.equal(await h.readState("claude"), null);
+    assert.equal(await h.readState("gemini"), null);
+    await assertNoLockDir(h);
+  } finally {
+    await h.close();
+  }
+});
+
+test("ask_panel control runtime failure stays per-chatbot", async () => {
+  const h = await startHarness({
+    browse: {
+      status: { connected: true, nextStep: null },
+      tabs: [
+        tab("101", "polymind-claude", CLAUDE_HOME),
+        tab("102", "polymind-chatgpt", CHATGPT_HOME),
+      ],
+      responsesByTab: {
+        "101": {
+          POLYMIND_PROBE: [probe({ url: CLAUDE_HOME })],
+          POLYMIND_CONTROLS: [controlsFailure("not_found", "model")],
+          POLYMIND_SEND: [send({ url: CLAUDE_THREAD, url_before: CLAUDE_HOME })],
+          POLYMIND_POLL: finalPolls("Claude says hi."),
+        },
+        "102": {
+          POLYMIND_PROBE: [probe({ url: CHATGPT_HOME, title: "ChatGPT" })],
+          POLYMIND_CONTROLS: [controlsOk()],
+          POLYMIND_SEND: [
+            send({ url: CHATGPT_THREAD, title: "ChatGPT", url_before: CHATGPT_HOME }),
+          ],
+          POLYMIND_POLL: finalPolls("ChatGPT says hi.", {
+            url: CHATGPT_THREAD,
+            title: "ChatGPT",
+          }),
+        },
+      },
+    },
+  });
+  try {
+    const { data, isError } = await h.callJson<PanelResult>(
+      "ask_panel",
+      {
+        chatbots: ["claude", "chatgpt"],
+        prompt: "Compare approaches",
+        selections: {
+          claude: { model: "sonnet-5.6" },
+          chatgpt: { thinking: "high" },
+        },
+      },
+      { sessionID: "ses_1" },
+    );
+    assert.equal(isError, false);
+    assert.equal(data.overall, "partial");
+    assert.equal(data.results[0].chatbot, "claude");
+    assert.equal(data.results[0].status, "error");
+    assert.match(data.results[0].message ?? "", /not sent/i);
+    assert.ok((data.results[0].message ?? "").includes("not_found"));
+    assert.ok((data.results[0].message ?? "").includes("model"));
+    assert.equal(data.results[1].chatbot, "chatgpt");
+    assert.equal(data.results[1].status, "ok");
+    assert.equal(data.results[1].url, CHATGPT_THREAD);
+
+    const calls = await h.readBrowseCalls();
+    const markersForTab = (tabId: string): string[] =>
+      calls
+        .filter((call) => call.kind === "execute" && String(call.tab) === tabId)
+        .map((call) => String(call.marker));
+    assert.deepEqual(markersForTab("101"), ["POLYMIND_PROBE", "POLYMIND_CONTROLS"]);
+    assert.deepEqual(markersForTab("102"), [
+      "POLYMIND_PROBE",
+      "POLYMIND_CONTROLS",
+      "POLYMIND_SEND",
+      "POLYMIND_POLL",
+      "POLYMIND_POLL",
+    ]);
+    assert.equal((await h.readState("claude"))?.thread_url ?? null, null);
+    assert.equal((await h.readState("chatgpt"))?.thread_url, CHATGPT_THREAD);
   } finally {
     await h.close();
   }
