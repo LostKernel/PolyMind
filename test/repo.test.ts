@@ -99,23 +99,23 @@ test("README is titled PolyMind MCP, explains why to use it, and marks experimen
   assert.ok(whatIndex > whyIndex, "Why use this? must appear near the top before What you get");
   assert.match(readme, /Ask Claude to propose a design, ask ChatGPT for two alternatives, and ask Gemini to review the edge cases/);
 
-  for (const id of ["claude", "chatgpt", "gemini", "qwen", "deepseek", "aistudio"]) {
+  for (const id of [
+    "claude",
+    "chatgpt",
+    "gemini",
+    "qwen",
+    "deepseek",
+    "aistudio",
+    "kimiai",
+    "grok",
+  ]) {
     assert.match(
       readme,
       new RegExp(`^\\| \`${id}\` \\| [^|]+ \\| supported \\|`, "m"),
       `${id} must be marked supported`,
     );
   }
-  for (const id of [
-    "zai",
-    "kimi",
-    "kimiai",
-    "grok",
-    "perplexity",
-    "mistral",
-    "copilot",
-    "suno",
-  ]) {
+  for (const id of ["zai", "kimi", "perplexity", "mistral", "copilot", "suno"]) {
     assert.match(
       readme,
       new RegExp(`^\\| \`${id}\` \\| [^|]+ \\| experimental \\|`, "m"),
@@ -310,11 +310,15 @@ test("README documents Kimi AI as a separate site with Google/Gmail sign-in", as
   assert.match(readme, /`kimiai` is `https:\/\/www\.kimi\.ai\/` \(Kimi AI\)/);
   assert.match(readme, /separate official sites with separate (?:browser )?origins and dedicated tabs/i);
   assert.match(readme, /`polymind-kimi` and `polymind-kimiai`/);
-  assert.match(readme, /both are login-gated and experimental/i);
+  assert.match(readme, /both are login-gated/i);
   assert.match(readme, /Kimi AI offers Google\/Gmail sign-in/i);
   assert.match(
     readme,
-    /Claude, ChatGPT, Gemini, Qwen, DeepSeek, and Google AI Studio are supported; every other chatbot is experimental/i,
+    /Kimi AI offers Google\/Gmail sign-in[^.]*is \*\*supported\*\* after live end-to-end checks, while Kimi remains \*\*experimental\*\*/i,
+  );
+  assert.match(
+    readme,
+    /Claude, ChatGPT, Gemini, Qwen, DeepSeek, Google AI Studio, Grok, and Kimi AI are supported; every other chatbot is experimental/i,
   );
 });
 
@@ -421,17 +425,39 @@ test("README records the 2026-12-26 live support check honestly", async () => {
   );
   assert.match(
     readme,
-    /Kimi AI\*\* was signed in and sent the prompt once[\s\S]*?poll\/extraction failed/i,
+    /Kimi AI's old assistant-text selector missed the current `\.process-flow` DOM/i,
   );
   assert.match(
     readme,
-    /Z\.ai\*\* was signed in[\s\S]*?Model is currently at capacity[\s\S]*?`timeout` instead of `rate_limited`/i,
+    /fresh built-MCP `ask_chatbot` round trip returned `ok`, reply `4`, and a `\/chat\/<id>` URL/i,
+  );
+  assert.match(
+    readme,
+    /Grok's heavy page took longer than the old 4 s probe wait and was misclassified as `login_required`/i,
+  );
+  assert.match(readme, /probe composer wait was raised to 12 s \(probe timeout 25 s\)/i);
+  assert.match(
+    readme,
+    /live `ask_chatbot` round trip returned `ok`, reply `4`, and a `\/c\/<id>` URL/i,
+  );
+  assert.match(
+    readme,
+    /Cloudflare `Just a moment\.\.\.` verification page, which was reported as `bot_challenge` and not bypassed/i,
+  );
+  assert.match(readme, /Z\.ai \(GLM\)\*\* remains \*\*experimental\*\*/i);
+  assert.match(
+    readme,
+    /initial prompt returned `Model is currently at capacity` during peak hours/i,
+  );
+  assert.match(
+    readme,
+    /old error selector missed it and `ask_chatbot` reported `timeout` instead of `rate_limited`/i,
+  );
+  assert.match(
+    readme,
+    /Aliyun slider challenge \(verified live as `bot_challenge` with no new prompt sent\)/i,
   );
   assert.match(readme, /Kimi\*\* was signed out at `https:\/\/www\.kimi\.com\/`/i);
-  assert.match(
-    readme,
-    /Grok\*\* was signed out and the automatic login handoff timed out with `login_required`/i,
-  );
   assert.match(
     readme,
     /Mistral\*\* redirected `https:\/\/chat\.mistral\.ai\/` to a signed-out `\/work` page/i,

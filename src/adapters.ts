@@ -106,17 +106,23 @@ const COMMON_ERROR_TEXT =
 //   button, model-response + message-content answer, stop button while streaming).
 // - Qwen: live-calibrated 2026-12-22 (guest send/reply confirmed; guest URLs are not stable
 //   thread identities, so only /c/<id> counts as a conversation).
-// - Z.ai/GLM: live-calibrated 2026-12-22 (signed-in send and conversation URL confirmed;
-//   the observed reply was a model-capacity error, so normal answer extraction is unverified).
+// - Z.ai/GLM: live-calibrated 2026-12-22 (signed-in send and conversation URL confirmed).
+//   The observed reply was a model-capacity error; 2026-12-26 added the response error block
+//   selector and Aliyun slider challenge detection, but a normal answer is still unverified.
 // - DeepSeek: live-calibrated 2026-12-22 (signed-in send/reply and conversation URL confirmed).
-// - Kimi, Grok, Perplexity, Mistral: live login-gated 2026-12-22; logged-out composers and
-//   login markers were inspected, while logged-in answer selectors are research-based and
-//   have not been exercised end-to-end.
+// - Kimi AI: live-calibrated 2026-12-26 (signed-in send/reply and /chat/<id> URL confirmed).
+//   Current replies nest `.markdown-container > .markdown` under `.segment-content-box`
+//   `.process-flow`, so the assistant-text selector uses a descendant match.
+// - Kimi, Perplexity, Mistral: live login-gated 2026-12-22; logged-out composers and
+//   login markers were inspected, while logged-in answer selectors remain unverified.
+//   Kimi mirrors the Kimi AI selector update but its signed-in reply path is untested.
+// - Grok: live-calibrated 2026-12-26 (signed-in send/reply and /c/<id> URL confirmed).
+//   The page hydrates slowly, so the probe waits up to 12 s for the composer; Cloudflare
+//   verification pages are reported as challenges and never bypassed.
 // - Copilot: official copilot.microsoft.com redirects to copilot.com; selectors are
 //   research-based because the calibration browser could not reach the site (unverified live).
-// - Google AI Studio: aistudio.google.com is Google-account login-gated; the calibration browser
-//   was redirected to the available-regions docs page, so its selectors are research-based
-//   (Angular web components) and have not been exercised end-to-end.
+// - Google AI Studio: live-calibrated 2026-12-26 (signed-in send/reply and /prompts/<id> URL
+//   confirmed after the 2026-12-22 available-regions docs redirect).
 // - Transcript extraction was live-calibrated on 2026-12-23 using fresh, harmless one-turn
 //   scratch conversations. End-to-end user/assistant extraction returned the exact test prompt and
 //   reply for Claude, ChatGPT, Gemini, DeepSeek, and Google AI Studio. Gemini uses
@@ -258,13 +264,20 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     fallbackToMessageText: false,
     streamingAttr: "",
     stopSelectors: ['button[aria-label="Stop"]', 'button[aria-label*="Stop" i]'],
-    challengeSelectors: [...COMMON_CHALLENGE_SELECTORS],
-    challengeTextPattern: COMMON_CHALLENGE_TEXT,
+    challengeSelectors: [
+      ...COMMON_CHALLENGE_SELECTORS,
+      "#aliyunCaptcha-window-popup",
+      "#aliyunCaptcha-sliding-slider",
+    ],
+    challengeTextPattern: `${COMMON_CHALLENGE_TEXT}|complete security verification|drag the slider to complete the puzzle|aliyun captcha`,
     loginUrlPattern: "chat\\.z\\.ai/(?:login|signin|auth)",
     loginSelectors: ['input[type="email"]', 'input[type="password"]'],
     loginTextPattern: "sign in to z\\.ai|log in to z\\.ai|continue with google|sign in|log in",
     loginOverridesComposer: false,
-    errorSelectors: [...COMMON_ERROR_SELECTORS],
+    errorSelectors: [
+      ...COMMON_ERROR_SELECTORS,
+      '#response-content-container [class*="border-red"]',
+    ],
     rateLimitPatterns: `${COMMON_RATE_LIMIT}|model is currently at capacity|currently at capacity`,
     errorPatterns: COMMON_ERROR_TEXT,
     fillSettleMs: 300,
@@ -318,7 +331,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'div.send-button-container:has(svg[name="Send"]), div.send-button-container',
     assistant: ".chat-content-item-assistant",
     assistantText:
-      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box > .markdown-container > .markdown",
+      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box .markdown-container > .markdown",
     user: ".segment.segment-user, .chat-content-item-user",
     userText: ".segment-content-box, .user-content",
     fallbackToMessageText: false,
@@ -361,7 +374,7 @@ export const SITE_CONFIGS: Record<ChatbotId, SiteConfig> = {
     send: 'div.send-button-container:has(svg[name="Send"]), div.send-button-container',
     assistant: ".chat-content-item-assistant",
     assistantText:
-      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box > .markdown-container > .markdown",
+      ".toolcall-rollup__tail-in > .markdown-container > .markdown, .segment-content-box .markdown-container > .markdown",
     user: ".segment.segment-user, .chat-content-item-user",
     userText: ".segment-content-box, .user-content",
     fallbackToMessageText: false,
@@ -785,7 +798,7 @@ export function buildProbeScript(chatbot: ChatbotId): string {
   const config = SITE_CONFIGS[chatbot];
   return `/* POLYMIND_PROBE */
 const CONFIG = ${jsonLiteral(config)};
-try { await page.locator(CONFIG.composer).first().waitFor({ state: "visible", timeout: 4000 }); } catch (e) {}
+try { await page.locator(CONFIG.composer).first().waitFor({ state: "visible", timeout: 12000 }); } catch (e) {}
 return await page.evaluate((cfg) => {
 ${DOM_HELPERS}
   const composerPresent = hasComposer(cfg);

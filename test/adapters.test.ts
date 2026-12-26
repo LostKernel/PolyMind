@@ -60,6 +60,76 @@ function parseAttrSelector(inner: string): {
   };
 }
 
+function splitComplexSelector(
+  selector: string,
+): { compounds: string[]; combinators: Array<" " | ">"> } | null {
+  const compounds: string[] = [];
+  const combinators: Array<" " | ">"> = [];
+  let buffer = "";
+  let bracket = 0;
+  let quote = "";
+  let index = 0;
+  while (index < selector.length) {
+    const ch = selector[index];
+    if (quote) {
+      buffer += ch;
+      if (ch === quote) quote = "";
+      index += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      buffer += ch;
+      index += 1;
+      continue;
+    }
+    if (ch === "[") bracket += 1;
+    if (ch === "]") bracket = Math.max(0, bracket - 1);
+    if (bracket === 0 && (ch === ">" || /\s/.test(ch))) {
+      let combinator: " " | ">" = " ";
+      while (index < selector.length) {
+        const next = selector[index];
+        if (next === ">") combinator = ">";
+        else if (!/\s/.test(next)) break;
+        index += 1;
+      }
+      if (buffer.trim()) {
+        compounds.push(buffer.trim());
+        buffer = "";
+        combinators.push(combinator);
+      }
+      continue;
+    }
+    buffer += ch;
+    index += 1;
+  }
+  if (buffer.trim()) compounds.push(buffer.trim());
+  if (compounds.length === 0) return null;
+  if (combinators.length >= compounds.length) combinators.length = compounds.length - 1;
+  return { compounds, combinators };
+}
+
+function matchesComplexSelector(el: FakeElement, selector: string): boolean {
+  const parsed = splitComplexSelector(selector);
+  if (!parsed) return false;
+  const matchAt = (node: FakeElement | null, index: number, stopAt: FakeElement | null): boolean => {
+    if (!node || node === stopAt) return false;
+    if (!matchesSimpleSelector(node, parsed.compounds[index])) return false;
+    if (index === 0) return true;
+    const combinator = parsed.combinators[index - 1];
+    if (combinator === ">") {
+      return matchAt(node.parentElement, index - 1, stopAt);
+    }
+    let parent = node.parentElement;
+    while (parent && parent !== stopAt) {
+      if (matchAt(parent, index - 1, stopAt)) return true;
+      parent = parent.parentElement;
+    }
+    return false;
+  };
+  return matchAt(el, parsed.compounds.length - 1, null);
+}
+
 function matchesSimpleSelector(el: FakeElement, selector: string): boolean {
   let rest = selector.trim();
   if (!rest) return false;
@@ -194,7 +264,7 @@ class FakeElement {
   matches(selector: string): boolean {
     return selector
       .split(",")
-      .some((part) => matchesSimpleSelector(this, part.trim()));
+      .some((part) => matchesComplexSelector(this, part.trim()));
   }
 
   querySelectorAll(selector: string): FakeElement[] {
@@ -242,10 +312,7 @@ class FakeDocument {
   }
 }
 
-async function runTranscriptInFakeDom(
-  chatbot: ChatbotId,
-  doc: FakeDocument,
-): Promise<TranscriptSnapshot> {
+async function runWithFakeDom<T>(script: string, doc: FakeDocument): Promise<T> {
   const globals = globalThis as unknown as Record<string, unknown>;
   const previous = {
     document: globals.document,
@@ -272,10 +339,18 @@ async function runTranscriptInFakeDom(
       }
     },
   };
-  return (await runGeneratedScript(
-    buildTranscriptScript(chatbot),
-    fakePage,
-  )) as TranscriptSnapshot;
+  return (await runGeneratedScript(script, fakePage)) as T;
+}
+
+async function runTranscriptInFakeDom(
+  chatbot: ChatbotId,
+  doc: FakeDocument,
+): Promise<TranscriptSnapshot> {
+  return runWithFakeDom<TranscriptSnapshot>(buildTranscriptScript(chatbot), doc);
+}
+
+async function runPollInFakeDom(chatbot: ChatbotId, doc: FakeDocument): Promise<PollSnapshot> {
+  return runWithFakeDom<PollSnapshot>(buildPollScript(chatbot), doc);
 }
 
 function el(tag: string, opts: FakeElementOptions = {}, ...children: FakeElement[]): FakeElement {
@@ -796,6 +871,168 @@ test("Suno config extracts text chat messages with research-based selectors", as
     { role: "user", text: "Write a folk song about a bridge" },
     { role: "assistant", text: "Lyrics: ...\n\nStyle: acoustic folk" },
   ]);
+});
+
+test("Kimi AI poll extracts the current process-flow markdown reply", async () => {
+  const assistant = el(
+    "div",
+    { classes: ["chat-content-item", "chat-content-item-assistant"] },
+    el(
+      "div",
+      { classes: ["segment", "segment-assistant"] },
+      el(
+        "div",
+        { classes: ["segment-container"] },
+        el(
+          "div",
+          { classes: ["segment-content"] },
+          el(
+            "div",
+            { classes: ["segment-content-box"] },
+            el(
+              "div",
+              { classes: ["process-flow", "is-single-thinking"] },
+              el("button", { classes: ["process-flow__header"], text: "Thinking complete" }),
+              el(
+                "div",
+                { classes: ["process-flow__text-section"] },
+                el(
+                  "div",
+                  { classes: ["slot-container"] },
+                  el(
+                    "div",
+                    { classes: ["process-flow__group"] },
+                    el(
+                      "div",
+                      { classes: ["process-flow__entry", "is-step", "is-open"] },
+                      el(
+                        "div",
+                        { classes: ["process-flow__entry-content"] },
+                        el(
+                          "div",
+                          { classes: ["markdown-container"] },
+                          el("div", { classes: ["markdown"], text: "4" }),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  const doc = new FakeDocument({
+    href: "https://www.kimi.ai/chat/abc",
+    children: [
+      assistant,
+      el("div", {
+        classes: ["chat-input-editor"],
+        attrs: { "data-lexical-editor": "true", contenteditable: "true" },
+      }),
+    ],
+  });
+  const snap = await runPollInFakeDom("kimiai", doc);
+  assert.equal(snap.count, 1);
+  assert.equal(snap.assistant_text, "4");
+  assert.equal(snap.ready, true);
+  assert.equal(snap.login, false);
+});
+
+test("Z.ai poll captures the capacity error inside the assistant container", async () => {
+  const capacity =
+    "Model is currently at capacity. Please try again later, switch to another model, or upgrade your plan for more stable access.";
+  const assistant = el(
+    "div",
+    { classes: ["chat-assistant", "w-full", "min-w-full", "markdown-prose"] },
+    el(
+      "div",
+      { attrs: { id: "response-content-container" } },
+      el("div", { classes: ["markdown-prose"] }),
+      el("div", {
+        classes: [
+          "flex",
+          "my-2",
+          "gap-2.5",
+          "border",
+          "px-4",
+          "py-3",
+          "border-red-600/10",
+          "bg-red-600/10",
+          "rounded-lg",
+        ],
+        text: capacity,
+      }),
+    ),
+  );
+  const doc = new FakeDocument({
+    href: "https://chat.z.ai/c/abc",
+    children: [assistant, el("textarea", { attrs: { id: "chat-input" } })],
+  });
+  const snap = await runPollInFakeDom("zai", doc);
+  assert.match(snap.error_text, /model is currently at capacity/i);
+  assert.equal(snap.assistant_text, "");
+});
+
+test("Z.ai detects the Aliyun slider verification as a bot challenge", async () => {
+  const config = extractConfig(buildProbeScript("zai"));
+  assert.ok(
+    (config.challengeSelectors as string[]).some((selector) => selector.includes("aliyunCaptcha")),
+    "Z.ai challenge selectors should include the Aliyun verification popup",
+  );
+  assert.match(String(config.challengeTextPattern), /drag the slider/i);
+  const doc = new FakeDocument({
+    href: "https://chat.z.ai/",
+    children: [
+      el("div", {
+        attrs: { id: "aliyunCaptcha-window-popup" },
+        classes: ["window-show"],
+        text: "Please complete security verification. Please drag the slider to complete the puzzle.",
+      }),
+      el("textarea", { attrs: { id: "chat-input" } }),
+    ],
+  });
+  const snap = await runPollInFakeDom("zai", doc);
+  assert.equal(snap.challenge, true);
+  assert.equal(snap.ready, false);
+});
+
+test("probe scripts wait long enough for slow apps like Grok to hydrate", async () => {
+  for (const id of ["grok", "kimiai"] as const) {
+    let waitedMs = 0;
+    const probePage = {
+      locator: (selector: string) => ({
+        first: () => ({
+          waitFor: async (opts: { timeout?: number }) => {
+            assert.ok(selector.length > 0);
+            waitedMs = opts.timeout ?? 0;
+          },
+        }),
+      }),
+      evaluate: async () => ({
+        state: "ready",
+        url: "https://example.test/",
+        title: "Example",
+        streaming: false,
+      }),
+    };
+    await runGeneratedScript(buildProbeScript(id), probePage);
+    assert.ok(waitedMs >= 10000, `${id} probe should wait at least 10s, got ${waitedMs}`);
+  }
+});
+
+test("Kimi and Kimi AI selectors match nested current-UI markdown replies", () => {
+  for (const id of ["kimi", "kimiai"] as const) {
+    const config = extractConfig(buildProbeScript(id));
+    assert.match(String(config.assistantText), /\.segment-content-box \.markdown-container > \.markdown/);
+  }
+  const zai = extractConfig(buildProbeScript("zai"));
+  assert.ok(
+    (zai.errorSelectors as string[]).some((selector) => selector.includes("response-content-container")),
+    "Z.ai error selector should be scoped to the response container",
+  );
 });
 
 test("assistant extraction can use an answer element directly as the message", () => {
